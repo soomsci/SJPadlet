@@ -2,6 +2,17 @@
 
 2026-10-12 / P0 첫 통합 구현 + 무료 시범 배포 완료 / 수업 운영 검증 전
 
+## 2026-12-10 음성 게시 테스트 간헐 실패 수정 (로컬 검증 완료)
+
+- 수정 전 전체 파일 반복 실행의 14번째 및 해당 테스트 단독 반복의 3번째에서 게시 콜백 0회 오류를 재현했다. 계측 결과 클릭 직전 `disabled: true`, `fakeTimers: false`, 업로드 파일 4바이트, 게시 API 호출 없음이었다. [임시 진단 로그](/private/tmp/padlet-voice-publish-probe.log).
+- 원인은 테스트의 대기 조건이다. 첨부 완료 표시 뒤 `VoiceRecorder`의 effect가 부모 `voicePending`을 해제하는 렌더까지 기다리지 않아 비활성 버튼을 클릭했다. 클릭 전 `waitFor`로 활성화를 확인하며 임의 지연은 추가하지 않았다. 두 컴포넌트는 변경하지 않았다.
+- [MediaRecorder 명세](https://w3c.github.io/mediacapture-record/#dom-mediarecorder-stop)는 `stop()` 반환 뒤 비동기 `dataavailable` → `stop` 이벤트를 정의한다. 이 순서와 미완료 업로드 동안 게시 차단, 응답 후 첨부 ID 게시를 제어 가능한 이벤트/Promise로 검사한다.
+- 첫 수정 후 반복 26번째에서 마이크 권한 취소 테스트의 시작 버튼 대기 누락도 발견했다. 업로드 정책 로딩 중에도 녹음 버튼은 표시되므로 공통 시작 helper에서 활성화까지 기다리도록 수정했다.
+- 최종 `for i in $(seq 1 40); do npx vitest run tests/ui/voice-recorder.test.tsx || exit 1; done` 종료 코드 0: 40회 모두 17개 테스트 통과(총 680개). [반복 검사 로그](/private/tmp/padlet-voice-recorder-40-runs.log).
+- `npm run check` 종료 코드 0: 웹/Worker 타입 검사·린트·35개 파일 520개 테스트·Vite 빌드·Wrangler 4.149.0 dry-run·workerd smoke 통과. `git diff --check` 통과. [전체 검사 로그](/private/tmp/padlet-voice-recorder-check.log).
+- 검증 범위: jsdom과 제어 가능한 MediaRecorder/API 대역. 전체 검사는 기존 임시 Node preload로 `.env*`/`.dev.vars*` 자동 읽기를 막고 `DATABASE_URL`·`CLAMAV_HOST`를 제외했다. 실제 Safari/Chrome 기기 녹음 및 원격 DB/Storage는 미검증이다. 임시 계측 코드는 제거했다.
+- 기존 `packages/server/common/word-filter.ts`, `tests/boards/word-filter.test.ts`의 미커밋 변경은 SHA-256 비교로 보존을 확인했다. 커밋·푸시·배포는 수행하지 않았다.
+
 ## 진행 결과
 
 기획 최초 커밋: `94e5c43` (`docs: initialize school collaboration board specification`).

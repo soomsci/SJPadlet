@@ -31,8 +31,13 @@ class Recorder {
 const stopTrack = vi.fn(), getUserMedia = vi.fn(), createURL = vi.fn(), revokeURL = vi.fn();
 const audio = { id: 'synthetic-audio', name: '음성 녹음.webm', mime: 'audio/webm', bytes: 64, status: 'ready' as const };
 function compose(props = {}) { return render(<DraftCompose view={boardFixture} onClose={vi.fn()} onSaved={vi.fn()} onMinimize={vi.fn()} {...props} />); }
+async function startRecording() {
+  // The button is present while the compose dialog is still loading its upload policy.
+  await waitFor(() => expect(screen.getByRole('button', { name: '음성 녹음' })).toHaveProperty('disabled', false));
+  fireEvent.click(screen.getByRole('button', { name: '음성 녹음' }));
+}
 async function record() {
-  fireEvent.click(await screen.findByRole('button', { name: '음성 녹음' }));
+  await startRecording();
   await screen.findByRole('button', { name: '녹음 정지' });
 }
 beforeEach(() => {
@@ -66,11 +71,43 @@ describe('voice compose', () => {
     const upload = mockedApi.mock.calls.find(([path]) => path.endsWith('/attachments'))!;
     const file = (upload[1]!.body as FormData).get('file') as File;
     expect(file.type).toBe('audio/webm'); expect(file.name).toMatch(/\.webm$/); expect(revokeURL).toHaveBeenCalledWith('blob:synthetic-audio');
+    // The attachment appears before the recorder's effect clears the parent's pending state.
+    await waitFor(() => expect(screen.getByRole('button', { name: '생각 올리기' })).toHaveProperty('disabled', false));
     fireEvent.click(screen.getByRole('button', { name: '생각 올리기' }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     const post = mockedApi.mock.calls.find(([path]) => path.endsWith('/posts'))!;
     expect(JSON.parse(post[1]!.body as string).attachment_ids).toEqual([audio.id]);
     expect(post[1]!.headers).toHaveProperty('Idempotency-Key');
+  });
+  it('waits for final data after stop() returns and for the upload before publishing', async () => {
+    const original = mockedApi.getMockImplementation()!;
+    let resolveUpload!: (value: typeof audio) => void;
+    mockedApi.mockImplementation((path, init) => path.endsWith('/attachments') ? new Promise(resolve => { resolveUpload = resolve; }) : original(path, init));
+    const onSaved = vi.fn(); compose({ onSaved }); await record();
+    const recorder = Recorder.instances[0];
+    // Browsers set state synchronously, then deliver dataavailable followed by stop asynchronously.
+    recorder.stop.mockImplementationOnce(() => { recorder.state = 'inactive'; });
+    fireEvent.click(screen.getByRole('button', { name: '녹음 정지' }));
+    expect(screen.queryByLabelText('녹음 미리 듣기')).toBeNull();
+    expect(screen.getByRole('button', { name: '생각 올리기' })).toHaveProperty('disabled', true);
+    expect(mockedApi.mock.calls.some(([path]) => path.endsWith('/attachments'))).toBe(false);
+    const chunk = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3])], { type: recorder.mimeType });
+    await act(async () => { recorder.ondataavailable?.({ data: chunk }); recorder.onstop?.(); });
+    expect(await screen.findByLabelText('녹음 미리 듣기')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '음성 첨부' }));
+    expect(screen.getByRole('button', { name: '음성 업로드 중…' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: '생각 올리기' })).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByRole('button', { name: '생각 올리기' }));
+    expect(mockedApi.mock.calls.some(([path]) => path.endsWith('/posts'))).toBe(false);
+    const upload = mockedApi.mock.calls.find(([path]) => path.endsWith('/attachments'))!;
+    expect((upload[1]!.body as FormData).get('file')).toMatchObject({ size: chunk.size, type: 'audio/webm' });
+    await act(async () => resolveUpload(audio));
+    await waitFor(() => expect(screen.getByRole('button', { name: '생각 올리기' })).toHaveProperty('disabled', false));
+    fireEvent.click(screen.getByRole('button', { name: '생각 올리기' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    const posts = mockedApi.mock.calls.filter(([path]) => path.endsWith('/posts'));
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(posts[0][1]!.body as string).attachment_ids).toEqual([audio.id]);
   });
   it('falls back to audio/mp4 for Safari and uploads an m4a file', async () => {
     Recorder.isTypeSupported.mockImplementation(type => type === 'audio/mp4'); compose(); await record();
@@ -98,7 +135,7 @@ describe('voice compose', () => {
   });
   it('can cancel a pending permission prompt and stops the stream if permission arrives later', async () => {
     let resolve!: (value: unknown) => void; getUserMedia.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
-    compose(); fireEvent.click(await screen.findByRole('button', { name: '음성 녹음' }));
+    compose(); await startRecording();
     fireEvent.click(await screen.findByRole('button', { name: '마이크 연결 취소' }));
     expect(screen.getByRole('button', { name: '저장하고 닫기' })).toHaveProperty('disabled', false);
     await act(async () => resolve({ getTracks: () => [{ stop: stopTrack }] }));
@@ -131,13 +168,13 @@ describe('voice compose', () => {
   });
   it('explains denied microphone permission in Korean', async () => {
     getUserMedia.mockRejectedValue(new DOMException('denied', 'NotAllowedError')); compose();
-    fireEvent.click(await screen.findByRole('button', { name: '음성 녹음' }));
+    await startRecording();
     expect((await screen.findByRole('alert')).textContent).toContain('마이크 권한이 거부'); expect(screen.queryByRole('button', { name: '녹음 정지' })).toBeNull();
   });
   it('stops the recorder on unmount and closes a stream that resolves after unmount', async () => {
     const first = compose(); await record(); first.unmount(); expect(stopTrack).toHaveBeenCalled();
     let resolve!: (value: unknown) => void; getUserMedia.mockImplementation(() => new Promise(done => { resolve = done; }));
-    const second = compose(); fireEvent.click(await screen.findByRole('button', { name: '음성 녹음' }));
+    const second = compose(); await startRecording();
     await screen.findByRole('button', { name: '마이크 연결 중…' }); second.unmount();
     const lateStop = vi.fn(); await act(async () => resolve({ getTracks: () => [{ stop: lateStop }] })); expect(lateStop).toHaveBeenCalledOnce();
   });
