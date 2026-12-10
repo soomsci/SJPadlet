@@ -5,7 +5,7 @@ import { setting } from '@server/common/runtime';
 import { fail } from '@server/common/http';
 import { BACKUP_MAX_BYTES } from './storage';
 
-export const contentTables = ['principals', 'boards', 'sections', 'posts', 'comments', 'reactions', 'attachments', 'post_drafts', 'board_blocks'] as const;
+export const contentTables = ['principals', 'boards', 'sections', 'posts', 'comments', 'reactions', 'post_grades', 'attachments', 'post_drafts', 'board_blocks'] as const;
 export type SnapshotRow = Record<string, unknown>;
 export interface SchoolSnapshot { version: 2; created_at: string; tables: Record<string, SnapshotRow[]>; }
 const MAGIC = Buffer.from('SJMOABK2');
@@ -41,6 +41,8 @@ export async function schoolSnapshot(db: Database): Promise<SchoolSnapshot> {
 }
 export function validateSnapshot(raw: unknown): SchoolSnapshot {
   const parsed = z.object({ version: z.literal(2), created_at: z.iso.datetime(), tables: z.record(z.string(), z.array(z.record(z.string(), z.unknown()))) }).strict().safeParse(raw);
+  // Older version-2 archives predate grades; restoring one must preserve existing grades.
+  if (parsed.success && !('post_grades' in parsed.data.tables)) parsed.data.tables.post_grades = [];
   if (!parsed.success || Object.keys(parsed.data.tables).length !== contentTables.length || contentTables.some(table => !Array.isArray(parsed.data.tables[table])) || Object.keys(parsed.data.tables).some(table => !contentTables.includes(table as typeof contentTables[number]))) fail(400, 'INVALID_BACKUP', '백업 테이블 구성이 올바르지 않습니다.');
   if (Buffer.byteLength(JSON.stringify(raw)) > BACKUP_MAX_BYTES) fail(413, 'BACKUP_TOO_LARGE', '백업이 너무 큽니다.');
   return parsed.data;
@@ -85,7 +87,7 @@ export async function mergeSchoolSnapshot(db: Database, raw: unknown, actorId: s
         if (table === 'boards') { row.owner_id = actorId; row.state = 'closed'; row.updated_at = now(); }
         const entries = Object.entries(row);
         if (!entries.length || entries.some(([column]) => !allowed.has(column))) fail(400, 'INVALID_BACKUP', '백업 열 구성이 올바르지 않습니다.');
-        const key = table === 'reactions' ? ['post_id', 'principal_id'] : table === 'board_blocks' ? ['board_id', 'principal_id'] : ['id'];
+        const key = table === 'post_grades' ? ['post_id'] : table === 'reactions' ? ['post_id', 'principal_id'] : table === 'board_blocks' ? ['board_id', 'principal_id'] : ['id'];
         if (key.some(column => !(column in row))) fail(400, 'INVALID_BACKUP', '백업 식별자가 올바르지 않습니다.');
         const changes = entries.filter(([column]) => !key.includes(column)).map(([column]) => column === 'version' ? `"version"=GREATEST(${table}.version,EXCLUDED.version)+1` : `"${column}"=EXCLUDED."${column}"`);
         // Never remove new rows created after the snapshot. Blocks only accumulate.

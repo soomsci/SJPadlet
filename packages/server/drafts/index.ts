@@ -1,9 +1,10 @@
+import { checkAudioCount } from '@server/media/policy';
 import { z } from 'zod';
 import type { Attachment, Post, PostDraft, Principal } from '@contracts';
 import { getDb, now, type Database } from '@db';
 import { requirePrincipal } from '@server/auth';
 import { fail, input, json } from '@server/common/http';
-import { boardAccess, canReadPost, canWritePost, type BoardAccess } from '@server/policy';
+import { boardAccess, canReadPost, canWritePost, canAccessDraft, type BoardAccess } from '@server/policy';
 
 export const draftRetentionDays = 14;
 const versionSchema = z.object({ version: z.number().int().nonnegative() });
@@ -23,21 +24,23 @@ async function lockAccess(tx: Database, principal: Principal, boardId: string, w
   const access = await boardAccess(tx, principal, boardId); if (writing) writable(access); return access;
 }
 async function allowed(tx: Database, p: Principal, access: BoardAccess, data: Pick<PostDraft, 'edit_post_id' | 'section_id'>, writing = true): Promise<boolean> {
-  if (!writing) return access.can_manage || !access.shares.length || access.shares.some(s => s.target_type !== 'post' || s.target_id === data.edit_post_id);
-  if (data.section_id && !await tx.one('SELECT id FROM sections WHERE id=$1 AND board_id=$2 AND deleted_at IS NULL', [data.section_id, access.board.id])) return false;
+  if (!canAccessDraft(access, data, writing)) return false;
+  if (writing && data.section_id && !await tx.one('SELECT id FROM sections WHERE id=$1 AND board_id=$2 AND deleted_at IS NULL', [data.section_id, access.board.id])) return false;
   if (data.edit_post_id) {
     const post = await tx.one<Post>('SELECT * FROM posts WHERE id=$1', [data.edit_post_id]);
     if (!post || !canReadPost(access, p, post) || (writing && !canWritePost(access, p, post)) || (!access.can_manage && post.author_id !== p.id)) return false;
   }
-  if (access.can_manage) return true;
-  return access.shares.some(s => s.scope === 'write' && (s.target_type === 'board' || s.target_type === 'submission' || (s.target_type === 'section' && s.target_id === data.section_id) || (data.edit_post_id && s.target_type === 'post' && s.target_id === data.edit_post_id)));
+  return true;
 }
 async function attachments(tx: Database, p: Principal, boardId: string, data: Pick<PostDraft, 'attachment_ids' | 'edit_post_id'>) {
   if (new Set(data.attachment_ids).size !== data.attachment_ids.length) fail(400, 'UPLOAD_REJECTED', '첨부 파일이 중복되었습니다.');
+  const selected: Attachment[] = [];
   for (const attachmentId of data.attachment_ids) {
     const file = await tx.one<Attachment>('SELECT * FROM attachments WHERE id=$1 FOR UPDATE', [attachmentId]);
     if (!file || file.board_id !== boardId || file.status !== 'ready' || (file.post_id && file.post_id !== data.edit_post_id) || (file.uploader_id !== p.id && (!data.edit_post_id || file.post_id !== data.edit_post_id))) fail(400, 'UPLOAD_REJECTED', '첨부 파일의 소유권과 업로드 상태를 확인해주세요.');
+    selected.push(file);
   }
+  checkAudioCount(selected);
 }
 async function checkEditVersion(tx: Database, data: Pick<PostDraft, 'edit_post_id' | 'edit_post_version'>) {
   if (data.edit_post_id) {
@@ -83,7 +86,16 @@ export async function handleDrafts(req: Request, segments: string[]): Promise<Re
       const visible: PostDraft[] = [];
       for (const draft of rows) if ((!draftId || draft.id === draftId) && await allowed(tx, p, access, draft, false)) visible.push(normalizeDraft(draft));
       if (draftId && !visible.length) fail(404, 'NOT_FOUND', '초안을 찾을 수 없습니다.');
-      return draftId ? visible[0] : visible;
+      if (draftId) {
+        const draft = visible[0];
+        const post = draft.edit_post_id ? await tx.one<Post>('SELECT * FROM posts WHERE id=$1', [draft.edit_post_id]) : null;
+        const editId = post && canReadPost(access, p, post) ? post.id : null;
+        draft.attachments = await tx.all<NonNullable<PostDraft['attachments']>[number]>(
+          'SELECT id,name,mime,bytes,status FROM attachments WHERE id=ANY($1::text[]) AND board_id=$2 AND (uploader_id=$3 OR post_id=$4) AND (post_id IS NULL OR post_id=$4) AND status=$5',
+          [draft.attachment_ids, boardId, p.id, editId, 'ready']);
+        return draft;
+      }
+      return visible;
     }));
   }
   if (!z.uuid().safeParse(draftId).success) fail(400, 'INVALID_INPUT', '초안 식별자가 올바르지 않습니다.');

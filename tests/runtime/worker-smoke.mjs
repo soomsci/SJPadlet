@@ -14,7 +14,7 @@ export default {
     if (health.headers.get('X-Content-Type-Options') !== 'nosniff') throw new Error('security header missing');
     const policy = await worker.fetch(new Request('https://example.com/api/upload-policy'), env, ctx);
     const body = (await policy.json()).data;
-    if (!body.images_only || body.max_bytes !== 1024 * 1024) throw new Error('free upload policy not enforced');
+    if (body.images_only || !body.images_and_audio_only || body.max_bytes !== 1024 * 1024 || body.audio_max_bytes !== 1024 * 1024 || body.audio_max_seconds !== 90 || JSON.stringify(body.audio_mime_types) !== JSON.stringify(['audio/webm', 'audio/ogg', 'audio/mp4'])) throw new Error('free upload policy not enforced');
     const assets = await worker.fetch(new Request('https://example.com/boards/test'), env, ctx);
     if (await assets.text() !== 'static asset') throw new Error('assets routing failed');
     const csrf = await worker.fetch(new Request('https://example.com/api/boards', {

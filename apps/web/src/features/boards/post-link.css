@@ -1,0 +1,10 @@
+.board-post-link-preview { min-width: 0; max-width: 100%; margin: 12px 0; word-break: keep-all; overflow-wrap: break-word; }
+.board-post-link-preview>small { color: var(--primary); }
+.board-embed { aspect-ratio: 16 / 9; width: 100%; overflow: hidden; border-radius: 8px; background: var(--page); }
+.board-embed iframe { display: block; width: 100%; height: 100%; border: 0; }
+.board-link-card { display: flex; align-items: center; gap: 10px; padding: 10px; margin-top: 6px; border: 1px solid var(--line); border-radius: 8px; color: var(--primary); font-size: 13px; }
+.board-link-card>span:first-child { display: grid; min-width: 0; flex: 1; gap: 3px; }
+.board-link-card strong,.board-link-card>span>span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.board-link-card svg { flex-shrink: 0; }
+.board-link-card:focus-visible,.board-embed iframe:focus-visible { outline: 3px solid #537b60; outline-offset: 2px; }
+@media print { .board-embed { display: none; } }

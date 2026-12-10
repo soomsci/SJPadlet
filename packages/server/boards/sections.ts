@@ -66,7 +66,7 @@ export async function handleSectionChanges(req: Request, path: string[], actor: 
       await tx.run('UPDATE posts SET section_id=$3,version=version+1,updated_at=$4 WHERE board_id=$1 AND section_id=$2', [boardId, target, data.move_to, now()]);
       await tx.run('UPDATE post_drafts SET section_id=$3,version=version+1,updated_at=$4 WHERE board_id=$1 AND section_id=$2', [boardId, target, data.move_to, now()]);
       await tx.run('UPDATE sections SET deleted_at=$3 WHERE id=$1 AND board_id=$2', [target, boardId, now()]);
-      await tx.run("UPDATE share_links SET revoked_at=$3,version=version+1 WHERE board_id=$1 AND target_type='section' AND target_id=$2 AND revoked_at IS NULL", [boardId, target, now()]);
+      await tx.run("UPDATE share_links SET revoked_at=$3,version=version+1 WHERE board_id=$1 AND target_type IN ('section','group') AND target_id=$2 AND revoked_at IS NULL", [boardId, target, now()]);
       await changed(tx, actor, boardId, 'section.delete', target);
     });
     return json(await getBoardView(actor, boardId));

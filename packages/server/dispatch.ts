@@ -9,6 +9,7 @@ import { handleOperations } from '@server/operations';
 import { handleExports } from '@server/exports';
 import { handleParticipants } from '@server/participants';
 import { assertSameOrigin, errorResponse, fail, json } from '@server/common/http';
+import { AUDIO_MAX_BYTES, AUDIO_MAX_SECONDS, AUDIO_MIME_TYPES } from '@contracts';
 import { uploadPolicy } from '@server/media/policy';
 
 export async function dispatch(req: Request, path: string[]): Promise<Response> {
@@ -17,7 +18,7 @@ export async function dispatch(req: Request, path: string[]): Promise<Response> 
     if (req.method === 'GET' && path.length === 1 && path[0] === 'health') return json({ status: 'ok' });
     if (req.method === 'GET' && path.length === 1 && path[0] === 'upload-policy') {
       const policy = uploadPolicy();
-      return json({ images_only: policy.imagesOnly, max_bytes: policy.maxBytes });
+      return json({ images_only: false, images_and_audio_only: policy.imagesAndAudioOnly, max_bytes: policy.maxBytes, audio_mime_types: AUDIO_MIME_TYPES, audio_max_bytes: AUDIO_MAX_BYTES, audio_max_seconds: AUDIO_MAX_SECONDS });
     }
     for (const handler of [handleAuth, handleShares, handleMedia, handleRealtime, handleExports, handleOperations, handleAdmin, handleParticipants, handleDrafts, handleBoards]) {
       const response = await handler(req, path);

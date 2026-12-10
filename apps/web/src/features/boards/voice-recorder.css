@@ -1,0 +1,12 @@
+.voice-recorder, .voice-preview { display: grid; gap: .65rem; min-width: 0; }
+.voice-recorder { padding: .9rem; border: 1px solid var(--line); border-radius: 12px; word-break: keep-all; overflow-wrap: break-word; }
+.voice-recorder > button { justify-self: start; }
+.voice-recorder small { color: var(--ink); }
+.voice-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .7rem; }
+.voice-preview audio { width: 100%; min-width: 0; }
+.voice-recorder [role="timer"] { font-variant-numeric: tabular-nums; }
+@media print { .boards-file-preview audio { display: none; } }
+
+.voice-recorder .button { min-height: 48px; }
+.voice-recorder small { font-size: 14px; line-height: 1.6; }
+@media (prefers-reduced-motion: reduce) { .voice-recorder .button { transition: none; transform: none; } }

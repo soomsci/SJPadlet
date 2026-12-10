@@ -2,6 +2,17 @@
 
 2026-10-12 / P0 첫 통합 구현 + 무료 시범 배포 완료 / 수업 운영 검증 전
 
+## 2026-12-10 음성 게시 테스트 간헐 실패 수정 (로컬 검증 완료)
+
+- 수정 전 전체 파일 반복 실행의 14번째 및 해당 테스트 단독 반복의 3번째에서 게시 콜백 0회 오류를 재현했다. 계측 결과 클릭 직전 `disabled: true`, `fakeTimers: false`, 업로드 파일 4바이트, 게시 API 호출 없음이었다. [임시 진단 로그](/private/tmp/padlet-voice-publish-probe.log).
+- 원인은 테스트의 대기 조건이다. 첨부 완료 표시 뒤 `VoiceRecorder`의 effect가 부모 `voicePending`을 해제하는 렌더까지 기다리지 않아 비활성 버튼을 클릭했다. 클릭 전 `waitFor`로 활성화를 확인하며 임의 지연은 추가하지 않았다. 두 컴포넌트는 변경하지 않았다.
+- [MediaRecorder 명세](https://w3c.github.io/mediacapture-record/#dom-mediarecorder-stop)는 `stop()` 반환 뒤 비동기 `dataavailable` → `stop` 이벤트를 정의한다. 이 순서와 미완료 업로드 동안 게시 차단, 응답 후 첨부 ID 게시를 제어 가능한 이벤트/Promise로 검사한다.
+- 첫 수정 후 반복 26번째에서 마이크 권한 취소 테스트의 시작 버튼 대기 누락도 발견했다. 업로드 정책 로딩 중에도 녹음 버튼은 표시되므로 공통 시작 helper에서 활성화까지 기다리도록 수정했다.
+- 최종 `for i in $(seq 1 40); do npx vitest run tests/ui/voice-recorder.test.tsx || exit 1; done` 종료 코드 0: 40회 모두 17개 테스트 통과(총 680개). [반복 검사 로그](/private/tmp/padlet-voice-recorder-40-runs.log).
+- `npm run check` 종료 코드 0: 웹/Worker 타입 검사·린트·35개 파일 520개 테스트·Vite 빌드·Wrangler 4.149.0 dry-run·workerd smoke 통과. `git diff --check` 통과. [전체 검사 로그](/private/tmp/padlet-voice-recorder-check.log).
+- 검증 범위: jsdom과 제어 가능한 MediaRecorder/API 대역. 전체 검사는 기존 임시 Node preload로 `.env*`/`.dev.vars*` 자동 읽기를 막고 `DATABASE_URL`·`CLAMAV_HOST`를 제외했다. 실제 Safari/Chrome 기기 녹음 및 원격 DB/Storage는 미검증이다. 임시 계측 코드는 제거했다.
+- 기존 `packages/server/common/word-filter.ts`, `tests/boards/word-filter.test.ts`의 미커밋 변경은 SHA-256 비교로 보존을 확인했다. 커밋·푸시·배포는 수행하지 않았다.
+
 ## 진행 결과
 
 기획 최초 커밋: `94e5c43` (`docs: initialize school collaboration board specification`).
@@ -20,11 +31,13 @@
 |HOME-01|내/초대 게시판·검색·즐겨찾기·수정 시각 정렬|별도 최근 방문 기록|
 |BOARD-01|생성·편집·복제·휴지통·복원·열기/닫기 구현|휴지통 자동 정리; 글 복제는 공개 텍스트/링크만 포함, 파일·댓글 제외|
 |LAYOUT-01|벽·격자·열·섹션·이름 수정·글 순서 버튼·형식 전환 구현|드래그 이동과 추가 정렬 UX|
-|POST-01|제목·본문·링크·사진 자동 압축·수정·삭제 구현; 무료 배포는 1MB 이하 이미지만 허용|장기 보관되는 개인 초안, 미디어 고급 미리보기; 문서·영상은 링크 공유|
+|POST-01|제목·본문·링크·사진 자동 압축·수정·삭제 구현; 무료 배포는 1MB 이하 이미지·음성 허용|장기 보관되는 개인 초안, 미디어 고급 미리보기; 문서·영상은 링크 공유|
+|POST-02|음성 녹음·재생 구현(90초/1MB, 글당 1개·첨부 총 5개), 미리 듣기·다시 녹음·삭제·Range 다운로드|영상·화면 녹화 미구현; iOS Safari/Android Chrome 실기기 미검증|
 |LIVE-01|DB outbox·Supabase private 무본문 알림·재조회·권한 기반 단기 토큰; Node 모드는 SSE 유지|무료 Realtime 동시 200연결 내 파일럿·실환경 부하 검증; 학교 전체 500세션은 후속 목표|
 |INTERACT-01|댓글·좋아요·허용 스위치 구현|실기기 상호작용 검증|
 |MOD-01|승인·반려·숨김·재승인·닫기·세션 차단 구현|익명 신규 기기의 동일인 차단은 보장 불가|
-|SHARE-01|게시판/글/섹션/제출 QR·코드·복사·PNG·확대·인쇄·만료·회수 구현|휴대전화 실제 스캔·프로젝터 가독성 확인|
+|SHARE-01|게시판/글/섹션/모둠/제출 QR·코드·PNG·확대·인쇄·만료·회수 구현|모둠 QR 실기기·프로젝터 검증: 미검증|
+|GROUP-01|모둠 섹션 읽기·쓰기 격리, 개별·일괄 QR, 교사 전체 보기 구현|원격 마이그레이션·실기기·실제 인쇄: 미검증|
 |FORM-01|제출 전용 초대·본인 답안만 API 반환·파일 권한 구현|학교 실제 활동 파일럿|
 |EXPORT-01|교사용 CSV·브라우저 인쇄/PDF 구현|인쇄 시 페이지 분할 시각 검증|
 |ADMIN-01|교사 상태·용량·운영 기록·관리자 소유권 이전 구현|학교 첫 관리자·정책·예산 확정|
@@ -217,3 +230,132 @@ Supabase 보안 advisor에는 오류/경고가 없었으며, 앱 테이블의 �
 - 이어서 `npm run deploy:free`로 PR #7(무료 한도·속도), #8(제목 바로 수정·메뉴 자동 닫기), #9(댓글 삭제·제목 선택·휴지통 삭제·사진 캐시 등)를 배포했다. 배포 전 전체 검사(테스트 212개)가 통과했고, Worker 버전 `68748f4b-a868-41d9-9a7f-512a4a326423`, Cron `0 18 * * *`(KST 03:00)이 등록됐다.
 - 배포 후 운영 주소에서 `/api/health` → `{"data":{"status":"ok"}}`, 첫 화면 200을 확인했다.
 - 미검증: 실제 화면의 제목 수정·메뉴 닫기·댓글 삭제·제목 없는 글, 사진 캐시와 게시 속도 체감, Hyperdrive 일일 쿼리 사용량 실측.
+
+## 학교 PC 자체 서버 구성 (준비)
+
+2026-10-15 사용자 요청: 학교 교사망의 고정 IP Windows PC로 운영하는 방안. `samjeong.ms.kr` 하위 도메인 사용 가능.
+
+- `deploy/selfhost/`: Docker Compose(앱·PostgreSQL 17·ClamAV·Caddy·매일 정리·매일 백업), Caddyfile, `.env.example`. 기존 Node 모드(Next.js + `DATABASE_URL` + 로컬 업로드 + SSE)를 그대로 쓴다. 바깥 포트는 Caddy 80·443뿐이다.
+- `scripts/maintenance.ts`: Worker Cron과 같은 `runMaintenance`를 Node에서 실행(매일 03:00 KST, compose `daily`).
+- 접속자별 요청 한도: `CF-Connecting-IP`가 없으면 Caddy가 넣는 `X-Forwarded-For` 첫 값을 쓴다(테스트 1개 추가). Cloudflare 배포 동작은 그대로다.
+- 안내서 [SELF_HOST.md](SELF_HOST.md): 공인 IP·포트포워딩·교육청 승인 확인, DNS·OAuth 리디렉션 추가, Docker Desktop·전원·방화벽 설정, 실행·확인, 업데이트·백업·복원, 무료 배포와의 차이.
+- 검증: `npm run build:node` 성공, 정리 스크립트 실행(PGlite), compose YAML 구조 확인. **Docker 실제 기동·HTTPS 발급·학교망 외부 접속·데이터 이전은 미검증/미구현**(이 개발 환경에 Docker 없음).
+
+## 관리자 전체 게시판 관리
+
+2026-11-05 사용자 요청.
+
+- 구현: 학교 관리에 전체 게시판 검색·상태/소유 교사 필터·50개 단위 추가 조회. 소유 교사·글 수·승인 대기·수정 날짜 표시, 게시판 열기와 관리 창 제공.
+- 구현: 활성 관리자는 다른 교사의 게시판 설정·글/댓글·승인·첨부·공유/QR·내보내기·공동 교사를 관리할 수 있다. 참여 종료/다시 열기/보관, 휴지통 이동/복원, 소유권 이전은 기존 버전 검사·권한·outbox 경로를 사용한다.
+- 구현: 다른 교사의 게시판 접근 기록(관리자·게시판별 10분 간격), 각 변경의 운영 기록. 소유권 이전도 버전 검사 후 활성 교사에게만 수행한다. 일반 교사/학생/익명 범위는 유지한다.
+- DB 마이그레이션·추가 패키지·유료 리소스 없음.
+- 검증 완료: `npm run check` 성공. 전체 229개 테스트(신규 서버 8·UI 8), 타입 검사·린트·Vite 빌드·Wrangler dry-run·workerd smoke 통과. `git diff --check` 통과. [UI 코드 검토 기록](reviews/2026-11-05-admin-boards.md).
+- GitHub 반영 완료: 구현 커밋 `85fe0a9`를 원격 `feat/admin-board-management` 브랜치에 push했다. 기존 로컬 작업 브랜치 `feat/self-host`에서 커밋했으므로 입력 버전 `b94f06f`의 자체 서버 준비 변경도 이 기능 브랜치에 포함된다. `main` 병합·운영 배포는 수행하지 않았다.
+- 미검증: 실제 브라우저의 모바일/키보드·학교 계정·원격 배포. 로컬 미리보기는 `listen EPERM 127.0.0.1:5176`으로 실행이 차단됐다.
+
+## 2026-12-10 · Padlet 기능 보완 batch 1 (구현·자동 검증 완료, 실화면 미검증)
+
+- 범위: `feat/padlet-gap`의 UI/client. DB·마이그레이션·contracts·의존성은 변경하지 않으며 커밋·푸시·배포·원격 DB 작업은 하지 않는다.
+- 구현: Pointer Events의 400ms 길게 누르기 → 기존 HTML5 drop과 같은 정렬/이동 함수. 학생·자동 정렬에서는 드래그 비활성화, 기존 키보드 이동 버튼 유지. 길게 누르기 전 움직임/스크롤과 pointercancel에서 취소.
+- 구현: YouTube/Google 문서·Drive 링크의 검증된 iframe과 일반 링크 카드, 발표 모드 재사용. 정적 CSP frame-src만 추가. Next.js와 Caddy에는 기존 CSP가 없고 파일 다운로드의 별도 sandbox CSP는 유지한다.
+- 구현: 게시판별 정렬·교사 상태 필터(sessionStorage에 옵션 키만), 승인 대기 배지 유지, 내 글의 새 댓글/관찰한 승인·반려 알림(localStorage에는 게시판별 ISO 시각만).
+- 제한: BoardView에는 상태 변경 이력이 없으므로 화면을 열기 전/닫아 둔 동안의 승인·반려는 복원하지 않는다. 단순 수정 시각을 승인으로 오인하지 않도록 관찰한 상태 전환만 알린다. 일반 교사 대시보드 API에 pending_count가 없어 카드 배지는 생략한다.
+- 검증 완료: 변경 전 `npm test` 26개 파일·229개 테스트 → 최종 28개 파일·294개 테스트 통과(65개 추가: URL 파서 43개, UI 22개). 최종 `npm run check` 종료 코드 0: 웹/Worker 타입 검사·린트·테스트·Vite 빌드·Wrangler 4.149.0 dry-run·workerd smoke 모두 통과. `git diff --check` 통과.
+- 검증 환경: 임시 Node preload로 `.env*`/`.dev.vars*` 자동 읽기를 막고 Wrangler 로그를 `/private/tmp`에 기록했다. 패키지 명령은 그대로다. 초기 dry-run의 홈 디렉터리 로그 쓰기 오류는 쓰기 가능한 로그 경로로 재실행해 해소했다. 커밋·푸시·배포·원격 마이그레이션은 수행하지 않았다. [UI 코드 검토 및 미검증 항목](reviews/2026-12-10-batch1-ui.md).
+- 시각 검수: 로컬 Vite 서버 실행이 샌드박스의 `listen EPERM`으로 막혔고 권한 재요청도 `approval request failed`로 실패했다. 실제 390px/1440px 브라우저·실기기 터치 검증은 미확인이다.
+
+## 2026-12-10 batch 3: 모둠 전용 공유 (GROUP-01 / SHARE-01)
+
+- 완료: `npm run check` 종료 코드 0. 타입 검사·린트·260개 테스트(28개 파일)·Vite 빌드·Worker dry-run·smoke 통과. 기준 229개 → 260개(서버 23·UI 8 추가). `git diff --check` 통과. [전체 읽기 경로·UI 검수 기록](reviews/2026-12-10-group-shares.md).
+- `group` 공유는 해당 섹션의 공개 글과 본인 대기·반려 글, 댓글·반응·첨부만 제공한다. 새 글·이동·초안의 다른 섹션/미분류 접근은 거부한다. 섹션 삭제는 기존 section 공유와 함께 회수하며 복원해도 되살리지 않는다. 다른 유효한 초대와 권한 합집합은 유지한다.
+- 섹션 메뉴의 ‘모둠 전용 QR’, 교사 ‘모둠별 QR 한 번에 만들기’, 인쇄 카드, 학생 전용 공간 표식을 추가했다. 개별 QR의 코드·PNG·확대·인쇄·회수는 기존 공유 창을 사용한다. 일괄 생성은 기존 공유 API를 순차 호출하며 성공한 카드부터 보존한다.
+- 마이그레이션 `202612100002_group_shares.sql`과 schema 끝의 멱등 CHECK 교체만 추가; 기존 마이그레이션·패키지/잠금 파일 변경 없음.
+- 읽기 점검: 게시판/글 목록·단일 글·mutation 응답, sections, 댓글/반응 집계/첨부 메타, 이미지 다운로드, Realtime ticket/SSE/refetch, 초안 목록/단건, 활동 패널/교사 로그, CSV, 발표, 공유 목록/미리보기, 참여자/관리자 목록·백업. 별도 알림 API는 이 입력 버전에 없으며 batch 1 통합 후 공통 정책 재확인이 필요하다.
+- 미검증: 원격 DB/배포, 실제 QR 스캔·모바일·프로젝터·인쇄. 커밋·푸시·원격 접속은 수행하지 않는다.
+
+## 2026-12-10 · batch 1 + batch 3 병합 검증
+
+- 완료: merge-base `18a065f` 대비 batch 1 (`6bec655`)·batch 3 (`2a8b12a`)의 변경과 충돌 양쪽을 비교했다. 상태 필터·터치 드래그·링크 임베드·알림을 유지하면서 모둠 전용 표식·초안 범위 제한·개별/일괄 QR을 통합하고 위 두 작업 기록을 원문 그대로 보존했다.
+- 통합 검증: 알림은 서버가 권한으로 필터링한 BoardView를 사용한다. 모둠 공유 회수 후 재조회 시 해당 모둠의 글·댓글·관찰한 승인 알림이 사라지고 남은 모둠의 정렬과 학생 UI가 유지되는 회귀 테스트 1개를 추가했다.
+- 검증 완료: `npm run check` 종료 코드 0. 웹/Worker 타입 검사·린트·30개 파일의 326개 테스트·Vite 빌드·Worker dry-run·workerd smoke 통과. `git diff --check` 통과. 결합으로 인한 검사 실패는 없었다.
+- 검증 환경: 기존 임시 Node preload로 `.env*`/`.dev.vars*` 자동 읽기를 차단하고 `DATABASE_URL`을 제외했으며 Wrangler 로그는 `/private/tmp`에 기록했다. 실제 브라우저·실기기·원격 DB/배포 검증은 수행하지 않았다. 커밋·푸시·배포 없이 충돌 해결 파일과 통합 테스트를 스테이징한다.
+
+## 2026-12-10 배치 4 — 음성 녹음 첨부 (로컬 구현·검증 완료)
+
+- 브랜치 `feat/padlet-gap-b4`. 구현 완료, 전체 `npm run check` 종료 코드 0. 타입 검사·린트·테스트·정적 빌드·Worker dry-run·workerd smoke 통과. 테스트는 변경 전 26파일/229개 → 변경 후 28파일/292개(+63). 마지막 주석 보완 후 `npm run lint`도 경고 없이 통과했다.
+- MediaRecorder 녹음(90초/1MB), 기존 첨부 업로드·초안 복원·카드/상세/발표 재생, Worker/Node 권한 프록시의 Range 206/416을 구현했다. audio/webm·audio/ogg·audio/mp4 허용, x-m4a 정규화, MIME/헤더 불일치·video 거부 및 ClamAV 경로를 검사한다.
+- `202612100003_audio_attachments.sql`: classroom-images 오디오 MIME 추가, 기존 1MB 버킷 한도와 school-backups 12MB 한도 유지, 글당 음성 1개 부분 고유 인덱스. PGlite schema에도 동일 인덱스 추가. 기존 마이그레이션은 수정하지 않았다.
+- 원격 DB/Storage·배포·커밋·푸시는 수행하지 않음. 영상 녹화 미구현. iOS Safari/Android Chrome 실기기 녹음·재생·탐색, 실제 Supabase Range 응답은 미검증(HTTP 대역/합성 헤더 사용). 시그니처 검증은 완전한 미디어 디코딩이 아니며 90초는 녹음 UI에서 제한한다.
+- UI 검수: 코드 및 jsdom 상호작용 검사 통과(16개 신규 UI 테스트). 실제 브라우저 시각/390px/키보드 렌더링 검수는 미실행. 기존 디자인 토큰을 유지하며 새 녹음 버튼은 48px 높이, 한국어 줄바꿈·폰트 상속·감소된 모션을 적용했다.
+
+- 테스트는 메모리 PGlite, 임시 로컬 파일, 합성 컨테이너 헤더와 Supabase/ClamAV/MediaRecorder 대역을 사용했다. 실제 ClamAV 데몬·원격 공급자·실기기 검증은 수행하지 않았다. `DATABASE_URL`·`CLAMAV_HOST`를 제거한 검사 프로세스로 원격 접속을 방지했고 `.env*` 값은 읽지 않았다.
+- 공유 `node_modules` 링크 때문에 최초 테스트의 Vite 캐시 쓰기가 거부됐다. 권한 확대 요청도 거부되어, 패키지를 수정·설치하지 않고 워크트리 내부 임시 캐시를 사용한 뒤 기존 링크를 복원했다. Wrangler 로그 폴더 쓰기 경고는 `WRANGLER_LOG_PATH=/private/tmp/padlet-b4-wrangler-final.log`로 해결했다. smoke 포트 충돌은 없었다.
+- 로컬 실행 로그: [변경 전 테스트](/private/tmp/padlet-b4-tests-before.log), [최종 전체 검사](/private/tmp/padlet-b4-check-final.log), [최종 린트](/private/tmp/padlet-b4-lint-final.log). 로그는 임시 디렉터리에만 둔다.
+- 후속 통합 시 새 마이그레이션을 배치 2/3의 `202612100001`/`202612100002` 다음에 적용해야 한다. 이 배치는 원격 적용하지 않았다. 계약·schema는 끝에 추가했고 공용 화면 연결은 최소 변경했다.
+
+### 배치 4 UI 코드 검수
+
+기존 한국어 중학생·교사용 UI를 유지한다. 별도 브라우저 시각 검수 없이 코드와 jsdom으로 검사했다. 녹음/대기/미리보기/업로드 실패/재녹음/삭제/복원/자동 저장/언마운트 경로를 확인했다. 마이크 대기 취소 후 늦게 도착한 스트림도 종료한다. 발표의 방향키가 오디오 탐색을 가로채지 않도록 수정했다.
+
+web-design 체크리스트 15항목: 통과 1·3·6·8·12·14, 미검증 5·7·9·10·11·13·15, 해당 없음 2·4(새 hero·반복 섹션 없음), 실패 없음. 통과 근거는 `voice-recorder.tsx`의 텍스트/아이콘/액션, `voice-recorder.css`의 기존 토큰·한글 줄바꿈과 `globals.css` 폰트 상속, 토큰 미변경 diff다. 미검증은 렌더링 계층·줄 길이·명암 대비·키보드 초점·감소된 모션·390px 가로 넘침·교실 인쇄/실기기 표시다. 6개 시각 평가 축의 전/후 점수는 모두 N/V. 가장 중요한 후속 확인은 iOS Safari/Android Chrome의 실제 녹음·재생·탐색이다.
+
+### 배치 4 변경 파일
+
+- `README.md`
+- `apps/free-web/public/_headers`
+- `apps/web/next.config.ts`
+- `apps/web/src/features/boards/audio-attachment.tsx`
+- `apps/web/src/features/boards/draft-compose.tsx`
+- `apps/web/src/features/boards/index.tsx`
+- `apps/web/src/features/boards/presentation.tsx`
+- `apps/web/src/features/boards/voice-recorder.css`
+- `apps/web/src/features/boards/voice-recorder.tsx`
+- `apps/worker/src/index.ts`
+- `docs/DEPLOY_FREE.md`
+- `docs/IMPLEMENTATION.md`
+- `docs/PRD.md`
+- `docs/STATUS.md`
+- `docs/UI_IMPROVEMENTS.md`
+- `packages/contracts/index.ts`
+- `packages/db/schema.ts`
+- `packages/server/boards/index.ts`
+- `packages/server/dispatch.ts`
+- `packages/server/drafts/index.ts`
+- `packages/server/media/index.ts`
+- `packages/server/media/policy.ts`
+- `packages/server/media/range.ts`
+- `packages/server/media/storage.ts`
+- `supabase/migrations/202612100003_audio_attachments.sql`
+- `tests/free/deployment-config.test.ts`
+- `tests/free/supabase-policy.test.ts`
+- `tests/media/audio-fixtures.ts`
+- `tests/media/audio.test.ts`
+- `tests/runtime/worker-smoke.mjs`
+- `tests/ui/voice-recorder.test.tsx`
+
+## 2026-12-10 · batch 1 + batch 3 + batch 4 병합 검증
+
+- 완료: merge-base `18a065f`, 현재 브랜치 `03244d9`, 배치 4 `7816ce7`의 변경과 index stage 2/3을 대조했다. 충돌 5개에서 양쪽 UI·계약·DB 제약과 기존 상태 기록의 모든 절을 보존했다.
+- 통합: 정적/Next.js CSP에 허용한 YouTube·Google 문서·Drive `frame-src`와 `media-src 'self' blob:`를 함께 유지하고 마이크는 `microphone=(self)`로 제한한다. Caddy는 Next.js 응답 헤더를 그대로 전달하며 파일 응답의 별도 sandbox CSP를 덮어쓰지 않는다. 앞선 batch 1 기록의 ‘Next.js와 Caddy에 기존 CSP 없음’은 해당 배치 시점의 이력이다.
+- 결합 수정: 음성 컨트롤의 길게 누르기가 카드 드래그를 시작하는 현상을 회귀 테스트로 재현했고, `audio[controls]`를 터치 드래그 제외 대상에 추가했다. 링크 임베드·음성의 카드/발표 동시 표시와 모둠 공유 회수 후 음성 Range 접근 차단도 검사한다.
+- 검증 완료: 최종 `npm run check` 종료 코드 0. 웹/Worker 타입·린트·32개 파일의 394개 테스트·Vite 빌드·Wrangler 4.149.0 dry-run·workerd smoke 통과. `git diff --cached --check` 통과. 첫 실행의 터치 드래그 실패 1건과 테스트의 익명 세션 재사용 설정 누락 2건은 수정 후 모두 통과했다. [최종 전체 검사 로그](/private/tmp/padlet-b4-merge-check-final.log).
+- 검증 범위: 기존 임시 Node preload로 `.env*`/`.dev.vars*` 자동 읽기를 차단하고 `DATABASE_URL`·`CLAMAV_HOST`를 제외했다. 합성 데이터·메모리 PGlite·로컬 파일·Storage 대역으로 검사했으며 실제 브라우저/실기기·원격 DB/Storage는 미검증이다. 의존성 변경 없이 충돌 해결과 결합 수정 파일을 스테이징했으며 `node_modules`는 포함하지 않는다. 커밋·푸시·배포·원격 마이그레이션은 수행하지 않았다.
+
+## 2026-12-10 배치 2 — 구현 및 로컬 검사 완료
+
+- 브랜치 `feat/padlet-gap-b2`, 입력 기준 `18a065f`, 커밋 없이 작업 파일로 반영. 다른 배치의 워크트리에는 접근하지 않았다.
+- 구현: 타임라인·표, 반응 4종과 비공개 점수, 표현 필터, 내장 템플릿 7개, CSV/백업 점수 보존. 새 마이그레이션 `202612100001_padlet_gap.sql`과 schema.ts 말미 DDL 반영.
+- 검증: 변경 전 229개 통과. 1차 전체 `npm run check`에서 305개 테스트 및 타입·린트·빌드·Worker dry-run/smoke 통과. 이후 반응 version 필수화·점수 백업/일괄 조회 검증을 보강했다.
+- 제한: 실제 브라우저 390px/1440px 검수는 로컬 서버 `listen EPERM` 및 권한 요청 `approval request failed`로 실행하지 못했다. jsdom UI 동작과 CSS 검토는 수행한다. 원격 DB·배포·커밋·push는 요청에 따라 수행하지 않는다.
+- 추가 검증: version 없는 반응 요청 거부, 점수 일괄 조회 1회/다른 작성자 점수 쿼리 0회, 이전/신규 백업 복원, 표 상세→수정 시 중복 대화상자 제거. 관련 142개 테스트 통과. 최종 전체 검사 결과는 아래에 기록한다.
+- **최종 검증 완료**: 29개 테스트 파일 / **308개 테스트 통과**(기준선 229개 → +79개: 서버 27·필터 단위 38·UI 13·RLS 1). `npm run check` 전체 성공: 루트/Worker 타입 검사, 린트, Vitest, Vite 빌드, Wrangler 4.149.0 dry-run, workerd smoke. 별점 같은 값 유지·투표 같은 값 취소와 모드별 CSV 요약 검증 포함. 포트 충돌은 없었다. `git diff --check` 통과.
+- 변경 파일·통합 계약·UI code-only 검수는 [배치 2 인수인계](reviews/2026-12-10-padlet-gap-b2.md)에 정리했다. 요청한 코드 기능의 미구현 항목은 없으며 실제 브라우저 검수와 다른 배치 병합 후 검증은 남아 있다.
+
+## 2026-12-10 · batch 1 + batch 2 + batch 3 + batch 4 병합 검증
+
+- 완료: merge-base `18a065f`, 현재 브랜치 `a96f2f0`, 배치 2 `64bbef6`의 diff와 충돌 8개 파일의 index stage 1/2/3을 대조했다. 양쪽 문서의 모든 절, 계약, 스키마 변경을 보존했다.
+- 통합: `view()`의 모둠별 섹션/글 필터를 거친 records에서 관리자 또는 작성자가 볼 점수만 조회한다. 생성/이동의 `canCreatePost`, 생성/수정 표현 필터, 음성 개수 제한을 함께 유지한다.
+- 결합 수정: 타임라인/표가 선택된 정렬을 덮어쓰지 않도록 연결했다. 공통 카드에 PostActions/ReactionControls와 링크 임베드·음성을 함께 유지했다. 모둠 반응 테스트에 필수 version을 추가하고, 이동 요청 검증은 JSON 키 순서 대신 내용을 비교하도록 수정했다.
+- 회귀 검증: 다섯 형식의 정렬과 열 전용 드래그, 타임라인 카드/표 상세의 음성·링크, 표현 필터 대기 글과 승인 수, 네 반응 모드에서 승인/반려 알림, 반응 응답 뒤 좋아요 재정렬, 모둠 생성/수정 필터·이동 권한, 이동/회수 후 점수 조회 ID를 검사했다. `supabase-policy`는 001→002→003 적용 순서, 두 CHECK·새 열·점수 RLS·음성 인덱스·버킷 한도를 함께 검사한다. 양쪽 문서의 모든 추가 내용/절과 schema의 모든 ALTER·음성 인덱스 보존도 파일 비교로 확인했다.
+- 검증 완료: `npm run check` 종료 코드 0. 웹/Worker 타입 검사·린트·35개 파일의 **488개 테스트**·Vite 빌드·Wrangler 4.149.0 dry-run·workerd smoke 통과. 집중 검사 81개 중 JSON 키 순서 비교로 실패한 1건은 수정 후 전체 검사에서 통과했다. [전체 검사 로그](/private/tmp/padlet-b2-merge-check.log).
+- 검증 범위: 기존 임시 Node preload로 `.env*`/`.dev.vars*` 자동 읽기를 차단하고 `DATABASE_URL`·`CLAMAV_HOST`를 제외했다. 합성 데이터·메모리 PGlite·로컬 파일·공급자 대역 검증이며 실제 브라우저/실기기·원격 DB/Storage 검증은 미실행이다. 기존 배치의 알려진 제한은 유지한다. 커밋·푸시·배포·원격 마이그레이션 없이 해결 파일과 결합 테스트를 스테이징하며 `node_modules`는 포함하지 않는다.

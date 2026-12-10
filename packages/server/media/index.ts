@@ -7,15 +7,19 @@ import { requirePrincipal } from '@server/auth';
 import { boardAccess, canReadPost } from '@server/policy';
 import { setting } from '@server/common/runtime';
 import { fail, json } from '@server/common/http';
-import { uploadPolicy } from './policy';
+import { audioMime, uploadPolicy, validateAudio } from './policy';
+import { parseRange, rangeHeaders } from './range';
 import { putObject, getObject, deleteObject } from './storage';
 
 const types: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf', txt: 'text/plain', csv: 'text/csv', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
-export function validateFile(name: string, data: Buffer) {
+export function validateFile(name: string, data: Buffer, declaredMime = '') {
+  const declared = audioMime(declaredMime);
+  if (declared.startsWith('video/')) fail(400, 'UPLOAD_REJECTED', '동영상은 참고 링크로 공유해주세요.');
+  if (declared.startsWith('audio/') || /\.(webm|ogg|oga|mp4|m4a)$/i.test(name)) return validateAudio(name, data, declared);
   const policy = uploadPolicy();
   const ext = name.split('.').pop()?.toLowerCase() || '', mime = types[ext];
-  if (!mime || !data.length || data.length > policy.maxBytes || (policy.imagesOnly && !['png', 'jpg', 'jpeg', 'webp'].includes(ext))) {
-    fail(400, 'UPLOAD_REJECTED', policy.imagesOnly ? '1MB 이하의 JPG, PNG, WebP 이미지를 선택해주세요. 문서와 동영상은 링크로 공유할 수 있어요.' : '20MB 이하의 이미지, PDF, 문서, 텍스트 파일을 선택해주세요.');
+  if (!mime || !data.length || data.length > policy.maxBytes || (policy.imagesAndAudioOnly && !['png', 'jpg', 'jpeg', 'webp'].includes(ext))) {
+    fail(400, 'UPLOAD_REJECTED', policy.imagesAndAudioOnly ? '1MB 이하의 JPG, PNG, WebP 이미지 또는 음성을 선택해주세요. 문서와 동영상은 링크로 공유할 수 있어요.' : '20MB 이하의 이미지, PDF, 문서, 텍스트 또는 1MB 이하의 음성을 선택해주세요.');
   }
   let valid = true;
   if (ext === 'png') valid = data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
@@ -30,9 +34,9 @@ export function validateFile(name: string, data: Buffer) {
 }
 async function scan(data: Buffer): Promise<'ready' | 'quarantined' | 'rejected'> {
   const host = setting('CLAMAV_HOST');
-  // Free deployments accept raster images only. This is format validation,
+  // Free deployments accept raster images and audio. This is format validation,
   // explicitly not an antivirus scan. General documents still require ClamAV.
-  if (uploadPolicy().imagesOnly) return 'ready';
+  if (uploadPolicy().imagesAndAudioOnly) return 'ready';
   if (!host) return setting('NODE_ENV') === 'production' ? 'quarantined' : 'ready';
   return new Promise(resolve => {
     const socket = createConnection({ host, port: Number(setting('CLAMAV_PORT') || 3310) });
@@ -71,7 +75,7 @@ export async function handleMedia(req: Request, path: string[]): Promise<Respons
     const form = await new Response(Buffer.concat(chunks), { headers: { 'content-type': req.headers.get('content-type') || '' } }).formData();
     const file = form.get('file');
     if (!(file instanceof File)) fail(400, 'UPLOAD_REJECTED', '파일을 선택해주세요.');
-    const data = Buffer.from(await file.arrayBuffer()), mime = validateFile(file.name, data), status = await scan(data);
+    const data = Buffer.from(await file.arrayBuffer()), mime = validateFile(file.name, data, file.type), status = await scan(data);
     if (status === 'rejected') fail(400, 'UPLOAD_REJECTED', '안전하지 않은 파일이 감지되었습니다.');
     const attachment: Attachment = { id: id(), board_id: path[1], post_id: null, uploader_id: principal.id, name: basename(file.name).slice(0, 200), mime, bytes: data.length, storage_key: randomBytes(24).toString('hex'), status, created_at: now() };
     let reserved = false;
@@ -109,7 +113,7 @@ export async function handleMedia(req: Request, path: string[]): Promise<Respons
     }
     return json({ id: attachment.id, name: attachment.name, mime, bytes: data.length, status }, 201);
   }
-  if (req.method === 'GET' && path[0] === 'attachments' && path[2] === 'content' && path.length === 3) {
+  if (['GET', 'HEAD'].includes(req.method) && path[0] === 'attachments' && path[2] === 'content' && path.length === 3) {
     const principal = await requirePrincipal(req), db = await getDb();
     const file = await db.one<Attachment>('SELECT * FROM attachments WHERE id=$1', [path[1]]);
     if (!file) fail(404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
@@ -119,12 +123,15 @@ export async function handleMedia(req: Request, path: string[]): Promise<Respons
       const post = await db.one<Post>('SELECT * FROM posts WHERE id=$1', [file.post_id]);
       if (!post || !canReadPost(access, principal, post)) fail(404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
     } else if (file.uploader_id !== principal.id && !access.can_manage) fail(404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
-    const object = await getObject(file.storage_key);
-    const disposition = file.mime.startsWith('image/') ? 'inline' : 'attachment';
+    // Check authorization before even parsing Range; denied requests must never disclose the file size.
+    const range = req.method === 'GET' && !req.headers.has('if-range') ? parseRange(req.headers.get('range'), file.bytes) : null;
+    if (range === 'invalid') return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${file.bytes}`, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' } });
+    const object = req.method === 'HEAD' ? null : await getObject(file.storage_key, range ?? undefined);
+    const disposition = /^(image|audio)\//.test(file.mime) ? 'inline' : 'attachment';
     // Each upload gets a fresh storage key, so the bytes behind this URL never change. The viewer's browser may keep them a
     // day instead of re-downloading through Worker + Supabase egress on every board open. Access is still checked on every
     // fetch; like any downloaded content, a copy already cached on a device is not recalled by a later revoke (PRD 7).
-    return new Response(object.body, { headers: { 'Content-Type': file.mime, 'Content-Length': String(file.bytes), 'Content-Disposition': `${disposition}; filename*=UTF-8''${encodeURIComponent(file.name)}`, 'Cache-Control': 'private, max-age=86400, immutable', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" } });
+    return new Response(object?.body ?? null, { status: range ? 206 : 200, headers: { ...rangeHeaders(file.bytes, range), 'Content-Type': file.mime, 'Content-Disposition': `${disposition}; filename*=UTF-8''${encodeURIComponent(file.name)}`, 'Cache-Control': 'private, max-age=86400, immutable', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; media-src 'self' blob:; sandbox" } });
   }
   return null;
 }

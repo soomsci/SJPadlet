@@ -6,7 +6,7 @@
 
 TypeScript 단일 저장소에 Vite 정적 웹·Cloudflare Worker API, Supabase PostgreSQL·비공개 Storage·Realtime을 둔다. 기존 React 화면과 공통 서버 권한 코드를 재사용한다. 관계형 데이터와 트랜잭션으로 게시판 소유권·공동 교사·학생 참여·공유 범위를 유지한다. Hyperdrive는 캐시를 끈 연결 풀로 사용하고 Worker 요청마다 새 pg.Client를 만든다. 환경값·DB는 AsyncLocalStorage 요청 컨텍스트에 한정한다. DB DDL은 배포 전 버전 마이그레이션으로 적용한다.
 
-Supabase 브라우저 키로 앱 테이블·파일을 직접 읽지 못하게 한다. 파일은 Worker의 최신 권한 검사 후 스트리밍한다. 무료 구성은 1MB 이하 래스터 이미지와 링크 공유로 시작하며 일반 문서용 ClamAV를 실행하지 않는다. Supabase Realtime private 채널에는 빈 변경 알림만 전달한다. 서버가 게시판 접근을 확인한 후 ES256의 60초 JWT를 발급하며 클라이언트는 45초마다 재확인한다. 게시글·댓글·작성자 정보는 알림으로 보내지 않는다. P2 그림 공동 편집은 별도 프로토콜로 설계한다.
+Supabase 브라우저 키로 앱 테이블·파일을 직접 읽지 못하게 한다. 파일은 Worker의 최신 권한 검사 후 스트리밍한다. 무료 구성은 1MB 이하 래스터 이미지·음성(WebM/Ogg/MP4, 녹음 최대 90초)과 링크 공유를 제공하며 일반 문서용 ClamAV를 실행하지 않는다. Supabase Realtime private 채널에는 빈 변경 알림만 전달한다. 서버가 게시판 접근을 확인한 후 ES256의 60초 JWT를 발급하며 클라이언트는 45초마다 재확인한다. 게시글·댓글·작성자 정보는 알림으로 보내지 않는다. P2 그림 공동 편집은 별도 프로토콜로 설계한다.
 
 기존 Next.js/PGlite와 Node SSE는 오프라인 개발 및 별도 컨테이너 실행 경로로 유지한다. 해당 모드는 무료 운영 아키텍처와 구분하며 일반 문서 파일은 영속 저장소와 백신 검사가 필요하다. 기존 상세 설계 중 확장 목표와 실제 무료 배포의 차이는 DEPLOY_FREE.md와 STATUS.md가 우선한다.
 
@@ -37,7 +37,7 @@ Google ID 토큰의 서명·issuer·audience·만료·nonce를 서버에서 검�
 |sessions|hashedToken, principalId, expiresAt, revokedAt|
 |boards|schoolId, ownerId, title, format, lifecycle, participationMode, moderation, version|
 |board_members|boardId, principalId, role(owner/editor/reader); 소유 교사 정확히 한 명|
-|sections|boardId, title, rank; P0는 별도 접근 경계 아님|
+|sections|boardId, title, rank; section 공유는 전체 읽기, group 공유는 해당 섹션 읽기·쓰기|
 |share_links|tokenHash, targetType, targetId, scope, version, expiresAt, revokedAt, codeHash|
 |participations|principalId, boardId, shareLinkId, shareVersion, groupId?, expiresAt, blockedAt|
 |posts|boardId, sectionId?, authorId, title, body, status, rank, version|
@@ -48,7 +48,7 @@ Google ID 토큰의 서명·issuer·audience·만료·nonce를 서버에서 검�
 |outbox_events|eventId, resourceId, eventType, version, createdAt, deliveredAt|
 |jobs|type, scope, state, idempotencyKey, resultKey?, expiresAt|
 
-P1 그룹·투표, P2 카드·오브젝트, P3 게임·응답은 별도 마이그레이션으로 추가한다. 초기부터 모든 후속 기능의 스키마를 확정하지 않는다. 학생 응답 DTO에서 authorId·email·내부 차단 정보는 제거하고 게시판별 가명 식별자를 사용한다.
+P1 모둠 공유는 `group` target_type과 section target_id로 구현하고 `202612100002_group_shares.sql`로 허용한다. 게시판/글/첨부/초안은 공통 정책에서 격리하고, 교사 전체 보기와 다른 공유의 합집합을 유지한다. 투표, P2 카드·오브젝트, P3 게임·응답은 별도 마이그레이션으로 추가한다. 초기부터 모든 후속 기능의 스키마를 확정하지 않는다. 학생 응답 DTO에서 authorId·email·내부 차단 정보는 제거하고 게시판별 가명 식별자를 사용한다.
 
 ## 4. API 계약 초안
 
@@ -70,7 +70,7 @@ P1 그룹·투표, P2 카드·오브젝트, P3 게임·응답은 별도 마이�
 |`GET /api/attachments/:id/content`|매 요청 권한 확인 후 파일 전달|
 |`GET /api/boards/:id/events`|허용 범위 SSE 연결|
 |`POST /api/boards/:id/exports`, `GET /api/jobs/:id`|내보내기·작업 상태|
-|`/api/admin/*`|교사 관리·사용량·소유권 이전·감사 로그|
+|`/api/admin/*`|교사 관리·사용량·전체 게시판 목록·소유권 이전·감사 로그|
 
 응답은 `{data, meta}` 또는 `{error:{code,message,requestId}}`로 통일한다. 공통 오류는 `AUTH_REQUIRED`, `FORBIDDEN`, `NOT_FOUND`, `SHARE_EXPIRED`, `BOARD_CLOSED`, `CONFLICT`, `RATE_LIMITED`, `UPLOAD_REJECTED`다. 존재 자체가 비공개인 대상은 NOT_FOUND로 처리한다. 목록은 커서 페이지네이션, 쓰기는 서버 검증 스키마·길이 제한·멱등 키, 수정은 version 낙관적 잠금을 사용한다. 충돌 시 409와 재조회 안내를 반환한다.
 
@@ -130,3 +130,39 @@ PR 필수 검사는 타입 검사·린트·관련 단위 및 API 테스트·빌�
 게시판 공통 Dialog는 마운트 시 한 번 입력 필드에 초점을 설정하고, 입력/실시간 갱신으로 새 onClose 함수가 전달돼도 초점을 재설정하지 않는다. effect의 키보드 리스너는 useEffectEvent로 최신 닫기 동작을 호출한다. 한글 조합 Escape, Tab 경계, 닫은 뒤 원래 버튼의 초점 복원을 테스트한다. 초안·발표·섹션 삭제 등 후속 요구는 별도 저장·권한·충돌 계약 후 구현한다.
 
 게시판에서만 BoardChrome 도구 모음을 사용하고 기존 사이트 헤더는 숨긴다. 관리자 링크는 BoardView principal.role=admin일 때 계정 메뉴에서 제공하며 서버 권한 검사를 유지한다. 설정/작성 Dialog variant는 화면 배치만 바꾸며 서버 저장과 업로드 정책은 유지한다. 교사 홈은 분류 사이드바·검색·목록·만들기 중심으로 구성한다. 정적 release.json은 릴리스 확인용이며 프론트엔드 반영 확인과 Worker 배포 시각을 별도로 검증한다.
+
+## 10. 관리자 전체 게시판 관리 (2026-11-05)
+
+- `GET /api/admin/boards?q=&state=all&owner=&cursor=`: 활성 관리자만 호출. 상태는 `all/draft/open/closed/archived/trash`, 기본은 휴지통 제외. 제목·소유 교사 이름·이메일을 문자 그대로 부분 검색한다. 최근 수정 시각·ID 역순의 50개 cursor pagination, 게시글/승인 대기 수만 반환하며 글 본문·답안·첨부 내용은 목록에 포함하지 않는다.
+- 공통 `canManage/boardAccess`에서 DB의 최신 역할이 `admin`인 활성 계정에 전체 관리 권한을 부여한다. 게시글·댓글·파일·공유/QR·CSV·실시간도 이 공통 검사에 연결된다. 다른 교사의 게시판 접근 시 기존 audit 테이블에 `admin.board.access`를 10분 단위로 기록한다. 역할 강등·정지·위조된 Principal은 허용하지 않는다.
+- 상태 변경·휴지통·복원·공동 교사 관리는 기존 `/api/boards/:id` 계열 API를 사용한다. 소유 교사 전용인 휴지통·복원·공동 교사 관리는 활성 학교 관리자도 수행할 수 있다. 일반 편집자는 소유권 작업을 수행할 수 없다.
+- `POST /api/admin/transfer`는 `{board_id,owner_id,version}`을 필수로 받는다. 게시판과 대상 교사 잠금 후 최신 버전·활성 교사 여부·휴지통 여부를 확인한다. 새 소유자의 중복 공동 교사 행 제거, `board.transfer` 감사 기록과 `permissions` outbox를 같은 트랜잭션에 반영한다.
+- 학교 관리의 수동 게시판 ID 입력 폼을 전체 게시판 선택 관리 창으로 대체한다. 휴지통 이동·소유권 이전은 대상과 결과를 확인한 뒤 적용하며 중복 제출을 막는다. 충돌 시 관리 창에 오류와 최신 목록 조회를 제공한다.
+- DB 스키마·의존성 변경 없음. Cloudflare/Node 공통 서버 구현을 사용한다.
+
+## 11. 음성 첨부 (POST-02, 2026-12-10 배치 4)
+
+- 초안/게시 작성의 MediaRecorder는 WebM/Opus 24kbps 우선, Safari용 audio/mp4 대체 형식으로 최대 90초 녹음한다. 미리 듣기·다시 녹음·삭제 후 기존 multipart 업로드와 게시 멱등 키를 사용한다.
+- 서버는 음성에 1MB를 적용하고 확장자·MIME·EBML/Ogg/ftyp 시그니처를 검사한다. audio/x-m4a는 audio/mp4로 정규화한다. 이는 컨테이너 헤더 검사이며 전체 코덱 디코딩이나 서버 측 재생 시간 측정은 아니다. 동영상 MIME·일반 파일은 Worker에서 계속 거부한다.
+- 음성은 이미지와 같은 quarantined 예약 → Storage 저장 → ready, 게시판 100MB·교사 200MB·학교 800MB 예산 및 읽기 권한을 사용한다. 글/초안당 음성 1개와 총 첨부 5개를 검사하고 게시글당 1개는 DB 부분 고유 인덱스로도 강제한다. Node 자체 호스팅은 ClamAV 검사를 유지한다.
+- 파일 프록시에서 권한 확인 후 단일 HTTP Range(206/416)를 처리하며 Supabase 응답 스트림 또는 로컬 파일 범위를 전달한다. 음성은 inline, 이미지와 동일한 private 1일 캐시를 사용한다.
+- 새 마이그레이션 202612100003은 classroom-images 버킷의 오디오 MIME 허용 목록 및 부분 고유 인덱스를 추가한다. 기존 마이그레이션·버킷 크기·브라우저 직접 접근 권한은 변경하지 않는다.
+- 카드·상세·발표는 audio controls/preload=none을 사용한다. 같은 출처의 마이크 및 self/blob 미디어 CSP만 허용한다. 영상 녹화는 미구현, iOS Safari/Android Chrome 실기기 및 원격 Storage 적용은 미검증이다.
+
+## 2026-12-10 배치 2 계약
+
+- `202612100001_padlet_gap.sql` 하나를 추가한다. `schema.ts` 끝에 동일 DDL을 추가하며 기존 마이그레이션은 수정하지 않는다. format CHECK 재정의, `boards.reaction_mode/word_filter`, `reactions.value`, `posts.filter_reason`, `post_grades`를 포함한다. 새 테이블 RLS 및 브라우저 역할 REVOKE는 마이그레이션/보안 템플릿 양쪽에 적용한다.
+- `PostView.reactions={mode,count,mine,up?,down?,average?}`. 기존 `likes/liked`는 현재 모드의 집계/값 1 선택 여부를 호환용으로 유지한다. grade 모드에서는 해당 작성자와 관리자에게만 `grade:number|null`을 추가한다. `filter_reason`은 관리자만, `filtered`는 작성자만 받는다. 글 생성 응답과 수정 응답에는 작성 결과 안내용 `filtered`를 제공한다.
+- `PUT posts/:id/reaction`: `{version,value?}` 또는 호환 입력 `{version,liked}`. like는 값 1 토글, vote는 ±1 토글, star는 1~5 설정(같은 값 재입력은 유지). vote/star의 값 생략은 삭제다. 모든 요청에 글 version이 필요하고 재시도는 `Idempotency-Key`로 중복 변경을 막는다. 같은 키의 다른 입력은 409다.
+- `PUT/DELETE posts/:id/grade`: 관리 교사만 `{version,value:0..100}` / `{version}`. board `FOR UPDATE` 이후 접근 권한 재계산, 글 잠금·version 비교, 변경·version 증가·emit·audit를 같은 트랜잭션에서 수행한다. 값·필터 원문은 감사 기록과 실시간 알림에 넣지 않는다.
+- 점수는 조회 가능한 글 중 관리자/작성자 대상 ID만 한 쿼리로 가져온다. 모든 글 조회·실시간 재조회·CSV는 공통 BoardView 필터를 사용한다. CSV는 조회 직전에도 `can_manage`를 확인하고 점수·모드별 요약 열을 제공한다. 발표는 점수·필터 사유를 렌더링하지 않는다. 활동 API는 관리자 전용이다.
+- 필터는 로컬 코드 단어 목록, NFKC/대소문자·공백·문장부호·기호·제로폭·반복 문자 정규화 및 안전 합성어 예외를 사용한다. 판정은 문맥 분석이 아니므로 교사가 승인/설정으로 조정한다. 필터 사유는 개별/일괄 공개 승인 때만 지운다.
+- 학교 암호화 백업과 Node 백업 모두 새 점수 테이블을 포함한다. 이전 학교 백업의 점수 테이블 누락은 빈 데이터로 처리하며 기존 점수를 지우지 않는다.
+- UI는 새 컴포넌트(`format-posts`, `reaction-controls`, `post-actions`, `template-picker`, `interaction-settings`)와 별도 CSS로 분리한다. `index.tsx`는 연결·형식 옵션·저장 결과 안내만 확장한다.
+
+## 2026-12-10 네 배치 통합 계약
+
+- 마이그레이션은 `202612100001_padlet_gap.sql` → `202612100002_group_shares.sql` → `202612100003_audio_attachments.sql` 순서다. PGlite 스키마에도 형식/공유 CHECK 변경, 반응·표현 필터 열, 비공개 점수 테이블, 음성 부분 고유 인덱스를 모두 유지한다.
+- `view()`는 `canReadSection`과 `canReadPost`로 읽기 범위를 확정한 뒤, 해당 records 중 관리자 또는 작성자에게 허용된 글의 점수만 조회한다. 모둠 이동·회수 후에는 이전 모둠의 본인 글도 점수 조회 대상에서 빠진다. 생성 및 이동에는 공통 `canCreatePost` 검사를 사용하고 비관리자의 생성·수정에는 표현 필터를 적용한다.
+- 타임라인·표도 기존 최신/오래된/좋아요 정렬을 섹션 안에서 유지한다. 직접 정렬은 섹션/글 rank 순이며 터치·펜/HTML5 드래그는 교사의 열 형식 직접 정렬에서만 제공한다. 타임라인 카드와 표 상세는 공통 카드의 링크 임베드·음성을 그대로 표시한다.
+- 표현 필터에 걸린 글은 일반 승인 대기 글과 함께 상태 필터와 대기 수에 포함한다. 반응/점수 변경만으로 승인 알림을 만들지 않고, 본인 글의 실제 승인·반려 상태 전환과 댓글을 알린다.
