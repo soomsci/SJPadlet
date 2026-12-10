@@ -214,3 +214,29 @@ it('keeps notifications inside a section-scoped workspace so every item has a de
   fireEvent.click(screen.getByRole('button', { name: '알림 1개' }));
   expect(within(screen.getByRole('dialog', { name: '내 글 알림' })).getAllByRole('listitem')).toHaveLength(1);
 });
+
+it('keeps sorting and notifications within the remaining group after a group share is revoked', async () => {
+  view.can_manage = false; view.group_only = true; view.principal.role = 'student';
+  view.sections = view.sections.slice(0, 2);
+  view.posts = view.posts.slice(0, 2).map((post, index) => ({ ...post, is_mine: true, status: 'pending', comments: [
+    { id: `group-comment-${index}`, body: '합성 댓글', author_name: '합성 참여자', is_mine: false, created_at: '2026-10-13T00:00:00Z' },
+  ] }));
+  const removedTitle = view.posts[1].title;
+  await ready(); expect(screen.getByRole('button', { name: '알림 2개' })).toBeTruthy();
+  view = { ...view, posts: view.posts.map(post => ({ ...post, status: 'published', version: post.version + 1, updated_at: '2026-10-14T00:00:00Z' })) };
+  await act(async () => { await live.refresh(); });
+  expect(screen.getByRole('button', { name: '알림 4개' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '알림 4개' }));
+  view = { ...view, sections: view.sections.slice(0, 1), posts: view.posts.slice(0, 1) };
+  await act(async () => { await live.refresh(); });
+  const panel = screen.getByRole('dialog', { name: '내 글 알림' });
+  expect(within(panel).getAllByRole('listitem')).toHaveLength(2);
+  expect(within(panel).queryByText(removedTitle)).toBeNull();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.change(screen.getByRole('combobox', { name: '글 정렬' }), { target: { value: 'newest' } });
+  expect(screen.getByText('1조 모둠 전용 공간')).toBeTruthy();
+  expect(screen.getAllByRole('heading', { level: 2 }).map(item => item.textContent)).toEqual(['1조1']);
+  expect(card('post-0')).toBeTruthy(); expect(card('post-1')).toBeNull();
+  expect(screen.queryByRole('combobox', { name: '글 상태' })).toBeNull();
+  expect(document.querySelector('[draggable="true"]')).toBeNull(); expect(requests()).toHaveLength(0);
+});
