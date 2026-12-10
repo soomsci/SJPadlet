@@ -65,7 +65,7 @@ describe('classroom improvements', () => {
     const student = await old.join();
     const posted = (await call<{ post_id: string }>(`boards/${old.board.board.id}/posts`, 'POST', { title: '지울 합성 글' }, student)).data;
     await call(`posts/${posted.post_id}/comments`, 'POST', { body: '지울 합성 댓글' }, student);
-    await call(`posts/${posted.post_id}/reaction`, 'PUT', { liked: true }, student);
+    await call(`posts/${posted.post_id}/reaction`, 'PUT', { liked: true, version:1 }, student);
     await call(`boards/${old.board.board.id}/favorite`, 'PUT', { favorite: true });
     // A live draft pins this file, so attachment cleanup keeps it and the trashed board must wait for it.
     const file = id();

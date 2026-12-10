@@ -127,10 +127,10 @@ describe('author ownership, moderation, files and retry safety', () => {
   it('comments retry once, reactions are idempotent, switches and closing enforce server policy', async () => {
     const created = await post(teacherCookie); const path = `posts/${created.post_id}`;
     await invoke(`${path}/comments`, { body: '합성 댓글' }, studentCookie, 'POST', 'comment-key-1234'); await invoke(`${path}/comments`, { body: '합성 댓글' }, studentCookie, 'POST', 'comment-key-1234');
-    await invoke(`${path}/reaction`, { liked: true }, studentCookie, 'PUT'); await invoke(`${path}/reaction`, { liked: true }, studentCookie, 'PUT');
+    await invoke(`${path}/reaction`, { liked: true, version:1 }, studentCookie, 'PUT', 'like-retry-key'); await invoke(`${path}/reaction`, { liked: true, version:1 }, studentCookie, 'PUT', 'like-retry-key');
     let view = await getBoardView(teacher, boardId); expect(view.posts[0].comments).toHaveLength(1); expect(view.posts[0].likes).toBe(1); expect(view.posts[0].comments[0]).not.toHaveProperty('author_id');
     view = await invoke(`boards/${boardId}`, { version: view.board.version, allow_comments: false, allow_reactions: false }, teacherCookie, 'PATCH');
-    await expect(invoke(`${path}/comments`, { body: '금지' }, studentCookie)).rejects.toMatchObject({ status: 403 }); await expect(invoke(`${path}/reaction`, { liked: false }, studentCookie, 'PUT')).rejects.toMatchObject({ status: 403 });
+    await expect(invoke(`${path}/comments`, { body: '금지' }, studentCookie)).rejects.toMatchObject({ status: 403 }); await expect(invoke(`${path}/reaction`, { liked: false, version:2 }, studentCookie, 'PUT')).rejects.toMatchObject({ status: 403 });
     await invoke(`boards/${boardId}`, { version: view.board.version, state: 'closed' }, teacherCookie, 'PATCH'); await expect(post()).rejects.toMatchObject({ code: 'BOARD_CLOSED' });
   });
 });
@@ -141,7 +141,7 @@ describe('share scope cannot be broadened by read permission', () => {
     await expect(post()).rejects.toMatchObject({ status: 403 });
     await invoke(`posts/${a.post_id}/comments`, { body: '허용' }, studentCookie);
     await expect(invoke(`posts/${b.post_id}/comments`, { body: '우회' }, studentCookie)).rejects.toMatchObject({ status: 403 });
-    await expect(invoke(`posts/${b.post_id}/reaction`, { liked: true }, studentCookie, 'PUT')).rejects.toMatchObject({ status: 403 });
+    await expect(invoke(`posts/${b.post_id}/reaction`, { liked: true, version:1 }, studentCookie, 'PUT')).rejects.toMatchObject({ status: 403 });
   });
   it('section write grants constrain creation and edits, and submission only returns own records', async () => {
     const second = id(); await db.run('INSERT INTO sections(id,board_id,title) VALUES($1,$2,$3)', [second, boardId, '다른 섹션']);

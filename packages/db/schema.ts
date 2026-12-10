@@ -51,6 +51,16 @@ ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS board_id TEXT;
 CREATE INDEX IF NOT EXISTS audit_events_board_idx ON audit_events(board_id,created_at) WHERE board_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS board_member_invites (board_id TEXT NOT NULL REFERENCES boards(id),email TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('editor','reader')),invited_by TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(board_id,email));
 CREATE INDEX IF NOT EXISTS board_member_invites_email_idx ON board_member_invites(email);
+ALTER TABLE boards DROP CONSTRAINT IF EXISTS boards_format_check;
+ALTER TABLE boards ADD CONSTRAINT boards_format_check CHECK(format IN ('wall','grid','columns','timeline','table'));
+ALTER TABLE boards ADD COLUMN IF NOT EXISTS reaction_mode TEXT NOT NULL DEFAULT 'like' CHECK(reaction_mode IN ('like','vote','star','grade'));
+ALTER TABLE boards ADD COLUMN IF NOT EXISTS word_filter BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE reactions ADD COLUMN IF NOT EXISTS value INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS filter_reason TEXT;
+CREATE TABLE IF NOT EXISTS post_grades (
+ post_id TEXT PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+ grader_id TEXT NOT NULL REFERENCES principals(id), value INTEGER NOT NULL CHECK(value BETWEEN 0 AND 100), updated_at TEXT NOT NULL
+);
 ALTER TABLE share_links DROP CONSTRAINT IF EXISTS share_links_target_type_check;
 ALTER TABLE share_links ADD CONSTRAINT share_links_target_type_check CHECK(target_type IN ('board','post','section','submission','group'));
 -- POST-02: a post may contain at most one audio attachment, including concurrent updates.

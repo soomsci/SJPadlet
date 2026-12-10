@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 const db = new PGlite();
+const appliedMigrations: string[] = [];
 beforeAll(async () => {
   // Provider-owned schemas/functions are stubbed, while PostgreSQL runs the
   // actual generated application migration and enforces its grants and RLS.
@@ -17,9 +18,13 @@ beforeAll(async () => {
     GRANT USAGE ON SCHEMA auth TO authenticated;
     ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;
   `);
-  await db.exec(await readFile(new URL('../../supabase/migrations/202610120001_free_hosting.sql', import.meta.url), 'utf8'));
-  await db.exec(await readFile(new URL('../../supabase/migrations/202610120002_classroom_followups.sql', import.meta.url), 'utf8'));
-  await db.exec(await readFile(new URL('../../supabase/migrations/202612100003_audio_attachments.sql', import.meta.url), 'utf8'));
+  const folder = new URL('../../supabase/migrations/', import.meta.url);
+  for (const file of (await readdir(folder)).filter(name => name.endsWith('.sql')).sort()) {
+    await db.exec(await readFile(new URL(file, folder), 'utf8'));
+    appliedMigrations.push(file);
+  }
+  // New version is also safe on an already upgraded database. The production runner applies by checksum once.
+  await db.exec(await readFile(new URL('202612100001_padlet_gap.sql', folder), 'utf8'));
 });
 afterAll(async () => { await db.close(); });
 async function asClient(role: 'anon' | 'authenticated', fn: () => Promise<void>) {
@@ -27,13 +32,28 @@ async function asClient(role: 'anon' | 'authenticated', fn: () => Promise<void>)
   try { await fn(); } finally { await db.exec('RESET ROLE'); }
 }
 describe('Supabase client access isolation', () => {
+  it('applies all three gap migrations in order and retains both expanded CHECK constraints', async () => {
+    expect(appliedMigrations.filter(name => name.startsWith('20261210'))).toEqual([
+      '202612100001_padlet_gap.sql', '202612100002_group_shares.sql', '202612100003_audio_attachments.sql',
+    ]);
+    const constraints = (await db.query<{conname:string;definition:string}>("SELECT conname,pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname IN ('boards_format_check','share_links_target_type_check')")).rows;
+    expect(constraints.find(row => row.conname === 'boards_format_check')?.definition).toMatch(/timeline.*table/);
+    expect(constraints.find(row => row.conname === 'share_links_target_type_check')?.definition).toContain('group');
+    expect((await db.query("SELECT column_name FROM information_schema.columns WHERE table_name='boards'")).rows).toEqual(expect.arrayContaining([{column_name:'reaction_mode'}, {column_name:'word_filter'}]));
+    expect((await db.query("SELECT column_name FROM information_schema.columns WHERE table_name='reactions'")).rows).toContainEqual({column_name:'value'});
+    expect((await db.query("SELECT column_name FROM information_schema.columns WHERE table_name='posts'")).rows).toContainEqual({column_name:'filter_reason'});
+  });
   it('does not allow direct application table reads or writes with browser roles', async () => {
     for (const role of ['anon','authenticated'] as const) await asClient(role, async () => {
-      for (const table of ['principals','sessions','share_links','posts','attachments','outbox_events']) {
+      for (const table of ['principals','sessions','share_links','posts','attachments','outbox_events','post_grades']) {
         await expect(db.query('SELECT * FROM public.' + table)).rejects.toThrow(/permission denied/);
         await expect(db.query('DELETE FROM public.' + table)).rejects.toThrow(/permission denied/);
       }
     });
+  });
+  it('enables grade RLS and keeps the security template in sync', async () => {
+    expect((await db.query<{relrowsecurity:boolean}>("SELECT relrowsecurity FROM pg_class WHERE relname='post_grades'")).rows[0].relrowsecurity).toBe(true);
+    expect(await readFile(new URL('../../supabase/security.sql',import.meta.url),'utf8')).toContain("'post_grades'");
   });
   it('adds audio to the private image bucket without changing either bucket limit', async () => {
     expect((await db.query<{public:boolean;file_size_limit:number;allowed_mime_types:string[]}>("SELECT * FROM storage.buckets WHERE id='classroom-images'")).rows[0]).toMatchObject({public:false,file_size_limit:1048576,allowed_mime_types:['image/jpeg','image/png','image/webp','audio/webm','audio/ogg','audio/mp4']});

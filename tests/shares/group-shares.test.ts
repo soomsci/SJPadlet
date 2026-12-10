@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BoardView, Post, PostDraft, Principal, Share, ShareResult } from '@contracts';
+import type { BoardView, Post, PostCreateResult, PostDraft, PostView, Principal, Share, ShareResult } from '@contracts';
 import { getDb, id, now, type Database } from '@db';
 import { schema } from '../../packages/db/schema';
 import { createAnonymousSession } from '@server/auth';
@@ -85,10 +85,11 @@ describe('GROUP-01 isolated share read paths', () => {
     expect((await call<Post>(`posts/${ownGroup}`, undefined, student)).id).toBe(ownGroup);
     await call(`posts/${other}`, undefined, student, 'GET', 404);
     await call(`posts/${other}/comments`, { body: '범위 밖' }, student, 'POST', 404);
-    await call(`posts/${other}/reaction`, { liked: true }, student, 'PUT', 404);
+    await call(`posts/${other}/reaction`, { version: 1, liked: true }, student, 'PUT', 404);
     const result = await call(`posts/${ownGroup}/comments`, { body: '모둠 댓글' }, student);
     expect(result.posts[0].comments[0].body).toBe('모둠 댓글');
-    expect((await call(`posts/${ownGroup}/reaction`, { liked: true }, student, 'PUT')).posts[0].likes).toBe(1);
+    const reacted = (await call(`posts/${ownGroup}/reaction`, { version: 1, liked: true }, student, 'PUT')).posts[0];
+    expect(reacted.likes).toBe(1); expect(reacted.reactions).toEqual({mode:'like',count:1,mine:1});
   });
   it('checks image downloads before object storage, including own posts moved to another group', async () => {
     const ownPost = await post(a, studentId), image = await attachment(ownPost, studentId), otherImage = await attachment(await post(b));
@@ -264,4 +265,73 @@ it('applies the new CHECK migration and schema idempotently to fresh and existin
     for (const type of ['board', 'post', 'section', 'submission', 'group']) expect(result.rows[0].definition).toContain(type);
     expect(await db.one<Principal>('SELECT * FROM principals WHERE id=$1', [studentId])).not.toBeNull();
   } finally { await engine.close(); }
+});
+
+describe('batch 2 interactions within group shares', () => {
+  it('queries grades only for already-visible own posts and removes grades after moves and revocation', async () => {
+    await call(`boards/${boardId}`, {version:await version(),reaction_mode:'grade'}, teacher, 'PATCH');
+    const own = await post(a, studentId), pending = await post(a, studentId, 'pending'), otherAuthor = await post(a);
+    const outside = await post(b, studentId), hidden = await post(a, studentId, 'hidden'), deleted = await post(a, studentId, 'deleted');
+    const teacherId = (await view(teacher)).board.owner_id;
+    for (const [index, target] of [own,pending,otherAuthor,outside,hidden,deleted].entries()) {
+      await db.run('INSERT INTO post_grades(post_id,grader_id,value,updated_at) VALUES($1,$2,$3,$4)', [target,teacherId,80+index,now()]);
+    }
+    const queries = vi.spyOn(db, 'all');
+    const gradeQueries = () => queries.mock.calls.filter(([sql]) => sql.includes('FROM post_grades'));
+    try {
+      const studentView = await view();
+      expect(studentView.sections.map(section => section.id)).toEqual([a]);
+      expect(studentView.posts.map(post => post.id).sort()).toEqual([own,pending,otherAuthor].sort());
+      expect(studentView.posts.find(post => post.id === own)?.grade).toBe(80);
+      expect(studentView.posts.find(post => post.id === pending)?.grade).toBe(81);
+      expect(studentView.posts.find(post => post.id === otherAuthor)).not.toHaveProperty('grade');
+      expect(gradeQueries()).toHaveLength(1);
+      expect((gradeQueries()[0][1]?.[0] as string[]).sort()).toEqual([own,pending].sort());
+      expect(await call<PostView>(`posts/${otherAuthor}`, undefined, student)).not.toHaveProperty('grade');
+      await call(`posts/${outside}`, undefined, student, 'GET', 404);
+      const managerView = await view(teacher);
+      expect(managerView.posts.map(post => [post.id,post.grade])).toEqual(expect.arrayContaining([[own,80],[pending,81],[otherAuthor,82],[outside,83],[hidden,84]]));
+      expect(managerView.posts.some(post => post.id === deleted)).toBe(false);
+
+      await call(`posts/${own}`, {version:1,section_id:b}, teacher, 'PATCH');
+      queries.mockClear();
+      expect((await view()).posts.some(post => post.id === own)).toBe(false);
+      expect(gradeQueries().map(([,params]) => params?.[0])).toEqual([[pending]]);
+      const secondGroup = await invite('group', b); await join(secondGroup);
+      await call(`shares/${group.id}/revoke`, {}, teacher);
+      queries.mockClear();
+      const remaining = await view();
+      expect(remaining.group_only).toBe(true); expect(remaining.sections.map(section => section.id)).toEqual([b]);
+      expect(remaining.posts.map(post => [post.id,post.grade])).toEqual(expect.arrayContaining([[own,80],[outside,83]]));
+      expect(remaining.posts).toHaveLength(2);
+      expect(gradeQueries()).toHaveLength(1);
+      expect((gradeQueries()[0][1]?.[0] as string[]).sort()).toEqual([own,outside].sort());
+
+      await join(secondGroup, peer); queries.mockClear();
+      expect((await view(peer)).posts.every(post => !Object.hasOwn(post, 'grade'))).toBe(true);
+      expect(gradeQueries()).toHaveLength(0);
+    } finally { queries.mockRestore(); }
+  });
+  it('filters group post creation and edits while enforcing destination write grants', async () => {
+    await call(`boards/${boardId}`, {version:await version(),moderation:false}, teacher, 'PATCH');
+    await join(group, peer);
+    const created = await call<PostCreateResult>(`boards/${boardId}/posts`, {section_id:a,title:'씨 발'}, student, 'POST', 201);
+    expect(created).toMatchObject({filtered:true,view:{group_only:true}});
+    expect(created.view.posts[0]).toMatchObject({status:'pending',filtered:true});
+    expect(created.view.posts[0]).not.toHaveProperty('filter_reason');
+    expect((await view(peer)).posts).toHaveLength(0);
+    expect((await view(teacher)).posts[0].filter_reason).toBe('word_filter');
+    await call(`boards/${boardId}/posts`, {section_id:b,title:'합성 글'}, student, 'POST', 403);
+    await call(`posts/${created.post_id}`, {version:1,section_id:b,body:'합성 수정'}, student, 'PATCH', 403);
+    const clean = await call<PostCreateResult>(`boards/${boardId}/posts`, {section_id:a,title:'합성 글'}, student, 'POST', 201);
+    expect(clean.view.posts.find(post => post.id === clean.post_id)?.status).toBe('published');
+    const edited = await call(`posts/${clean.post_id}`, {version:1,body:'병!신'}, student, 'PATCH');
+    expect(edited.filtered).toBe(true); expect((await view(peer)).posts).toHaveLength(0);
+    const secondGroup = await invite('group', b); await join(secondGroup);
+    const moved = await call(`posts/${clean.post_id}`, {version:2,section_id:b}, student, 'PATCH');
+    expect(moved.posts.find(post => post.id === clean.post_id)).toMatchObject({section_id:b,status:'pending',filtered:true});
+    await call(`posts/${clean.post_id}/moderation`, {version:3,status:'published'}, teacher);
+    const approved = (await view()).posts.find(post => post.id === clean.post_id)!;
+    expect(approved).toMatchObject({status:'published',filtered:false});
+  });
 });

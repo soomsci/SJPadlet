@@ -1,6 +1,6 @@
 import { checkAudioCount } from '@server/media/policy';
 import { z } from 'zod';
-import { boardInput, postInput, type Board, type BoardView, type Post, type PostView, type Principal, type Attachment, type Section } from '@contracts';
+import { BOARD_TEMPLATES, boardInput, postInput, type Board, type BoardView, type Post, type PostView, type Principal, type Attachment, type Section } from '@contracts';
 import { getDb, id, now, emit, audit, type Database } from '@db';
 import { input, fail, json } from '@server/common/http';
 import { requirePrincipal } from '@server/auth';
@@ -8,17 +8,20 @@ import { consumeDraft } from '@server/drafts';
 import { handleSectionChanges } from './sections';
 import { handleMembers } from './members';
 import { boardAccess, canReadPost, canWritePost, canCreatePost, canReadSection, groupOnly, requireTeacher } from '@server/policy';
+import { changePostInteraction } from './reactions';
+import { hasInappropriateWords } from '@server/common/word-filter';
 
 type Access = Awaited<ReturnType<typeof boardAccess>>;
 const versionInput = z.object({ version: z.number().int().positive() });
 const boardPatch = z.object({
   title: z.string().trim().min(1).max(200).optional(), description: z.string().max(5000).optional(),
   column_width: z.number().int().min(260).max(440).optional(), font_scale: z.enum(['small','normal','large']).optional(), card_density: z.enum(['comfortable','compact']).optional(), background_style: z.enum(['solid','gradient','paper']).optional(),
-  format: z.enum(['wall','grid','columns']).optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  format: z.enum(['wall','grid','columns','timeline','table']).optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   participation_mode: z.enum(['both','login']).optional(), moderation: z.boolean().optional(), anonymous_display: z.boolean().optional(),
   version: z.number().int().positive(), state: z.enum(['draft', 'open', 'closed', 'archived']).optional(),
   allow_comments: z.boolean().optional(), allow_reactions: z.boolean().optional(),
   publish_pending: z.boolean().optional(),
+  reaction_mode: z.enum(['like','vote','star','grade']).optional(), word_filter: z.boolean().optional(),
 });
 const postPatch = z.object({
   version: z.number().int().positive(), title: z.string().trim().max(200).optional(), body: z.string().max(10000).optional(),
@@ -102,13 +105,27 @@ async function view(db: Database, p: Principal, access: Access): Promise<BoardVi
   type CommentRow = { id: string; post_id: string; body: string; author_id: string; display_name: string; created_at: string };
   type AttachmentRow = Pick<Attachment, 'id' | 'name' | 'mime' | 'bytes' | 'status'> & { post_id: string };
   const comments = visibleIds.length ? await db.all<CommentRow>('SELECT comments.*,principals.display_name FROM comments JOIN principals ON principals.id=comments.author_id WHERE post_id=ANY($1::text[]) ORDER BY created_at,id', [visibleIds]) : [];
-  const likes = visibleIds.length ? await db.all<{ post_id: string; total: string; liked: boolean }>('SELECT post_id,COUNT(*) AS total,BOOL_OR(principal_id=$2) AS liked FROM reactions WHERE post_id=ANY($1::text[]) GROUP BY post_id', [visibleIds, p.id]) : [];
+  const mode = access.board.reaction_mode;
+  const validValues = mode === 'like' ? [1] : mode === 'vote' ? [-1, 1] : mode === 'star' ? [1, 2, 3, 4, 5] : [];
+  const reactions = visibleIds.length ? await db.all<{ post_id:string; total:string; mine:number|null; up:string; down:string; average:string }>(
+    `SELECT post_id,COUNT(*) AS total,MAX(value) FILTER (WHERE principal_id=$2) AS mine,
+      COUNT(*) FILTER (WHERE value=1) AS up,COUNT(*) FILTER (WHERE value=-1) AS down,AVG(value) AS average
+      FROM reactions WHERE post_id=ANY($1::text[]) AND value=ANY($3::int[]) GROUP BY post_id`, [visibleIds, p.id, validValues]) : [];
+  // One batched query, only in grade mode, and only for records this reader may grade/see.
+  const gradeIds = mode === 'grade' ? records.filter(post => access.can_manage || post.author_id === p.id).map(post => post.id) : [];
+  const grades = gradeIds.length ? await db.all<{post_id:string;value:number}>('SELECT post_id,value FROM post_grades WHERE post_id=ANY($1::text[])', [gradeIds]) : [];
   const attachments = visibleIds.length ? await db.all<AttachmentRow>('SELECT post_id,id,name,mime,bytes,status FROM attachments WHERE post_id=ANY($1::text[]) AND status=$2 ORDER BY created_at,id', [visibleIds, 'ready']) : [];
   const name = (displayName: string, mine: boolean) => access.can_manage || !access.board.anonymous_display ? displayName : mine ? '나' : '익명 참여자';
   const posts: PostView[] = records.map(record => {
-    const { author_id, display_name, ...post } = record;
-    const reaction = likes.find(item => item.post_id === post.id);
-    return { ...post, author_name: name(display_name, author_id === p.id), is_mine: author_id === p.id, can_edit: canWritePost(access, p, record) && (access.can_manage || author_id === p.id), likes: Number(reaction?.total ?? 0), liked: reaction?.liked ?? false,
+    const { author_id, display_name, filter_reason, ...post } = record;
+    const reaction = reactions.find(item => item.post_id === post.id);
+    return { ...post, author_name: name(display_name, author_id === p.id), is_mine: author_id === p.id, can_edit: canWritePost(access, p, record) && (access.can_manage || author_id === p.id), likes: Number(reaction?.total ?? 0), liked: reaction?.mine === 1,
+      reactions: { mode, count:Number(reaction?.total ?? 0), mine:reaction?.mine ?? null,
+        ...(mode === 'vote' ? {up:Number(reaction?.up ?? 0), down:Number(reaction?.down ?? 0)} : {}),
+        ...(mode === 'star' ? {average:Math.round(Number(reaction?.average ?? 0) * 10) / 10} : {}) },
+      ...(mode === 'grade' && (access.can_manage || author_id === p.id) ? {grade:grades.find(item => item.post_id === post.id)?.value ?? null} : {}),
+      ...(access.can_manage ? {filter_reason:filter_reason ?? null} : {}),
+      ...(author_id === p.id ? {filtered:Boolean(filter_reason)} : {}),
       attachments: attachments.filter(file => file.post_id === post.id).map(({ post_id: _postId, ...file }) => file),
       comments: comments.filter(comment => comment.post_id === post.id).map(({ author_id: commentAuthor, display_name: commentName, post_id: _postId, ...comment }) => ({ ...comment, author_name: name(commentName, commentAuthor === p.id), is_mine: commentAuthor === p.id })) };
   });
@@ -127,9 +144,12 @@ async function viewAfterWrite(tx: Database, p: Principal, access: Access): Promi
 
 async function createBoard(tx: Database, p: Principal, data: z.infer<typeof boardInput>, source?: Board) {
   const boardId = id(), timestamp = now();
-  await tx.run(`INSERT INTO boards(id,owner_id,title,description,format,state,participation_mode,moderation,anonymous_display,color,created_at,updated_at,allow_comments,allow_reactions)
-    VALUES($1,$2,$3,$4,$5,'draft',$6,$7,$8,$9,$10,$10,$11,$12)`, [boardId, p.id, data.title, data.description, data.format, data.participation_mode, data.moderation, data.anonymous_display, data.color, timestamp, source?.allow_comments ?? true, source?.allow_reactions ?? true]);
-  if (!source) await tx.run('INSERT INTO sections(id,board_id,title,rank) VALUES($1,$2,$3,0)', [id(), boardId, '우리의 생각']);
+  await tx.run(`INSERT INTO boards(id,owner_id,title,description,format,state,participation_mode,moderation,anonymous_display,color,created_at,updated_at,allow_comments,allow_reactions,reaction_mode,word_filter)
+    VALUES($1,$2,$3,$4,$5,'draft',$6,$7,$8,$9,$10,$10,$11,$12,$13,$14)`, [boardId, p.id, data.title, data.description, data.format, data.participation_mode, data.moderation, data.anonymous_display, data.color, timestamp, source?.allow_comments ?? data.allow_comments, source?.allow_reactions ?? data.allow_reactions, source?.reaction_mode ?? data.reaction_mode, source?.word_filter ?? data.word_filter]);
+  if (!source) {
+    const titles = (BOARD_TEMPLATES.find(item => item.id === data.template) ?? BOARD_TEMPLATES[0]).sections;
+    for (const [index, title] of titles.entries()) await tx.run('INSERT INTO sections(id,board_id,title,rank) VALUES($1,$2,$3,$4)', [id(), boardId, title, index * 100]);
+  }
   await emit(tx, boardId, 'created');
   await audit(tx, p.id, 'board.create', boardId);
   return boardId;
@@ -178,7 +198,7 @@ export async function handleBoards(req: Request, segments: string[]): Promise<Re
         if (data.state && !lifecycle[access.board.state].includes(data.state)) fail(400, 'INVALID_INPUT', '허용되지 않은 게시판 상태 변경입니다.');
         await tx.run(`UPDATE boards SET ${entries.map(([field], i) => `${field}=$${i + 2}`).join(',')},version=version+1,updated_at=$${entries.length + 2} WHERE id=$1`, [resourceId, ...entries.map(([, value]) => value), now()]);
         // Turning approval off can also publish what was waiting, when the teacher chooses to.
-        if (publish_pending && data.moderation === false) { await tx.run("UPDATE posts SET status='published',version=version+1,updated_at=$2 WHERE board_id=$1 AND status='pending'", [resourceId, now()]); await audit(tx, p.id, 'post.publish_pending', resourceId, resourceId); }
+        if (publish_pending && data.moderation === false) { await tx.run("UPDATE posts SET status='published',filter_reason=NULL,version=version+1,updated_at=$2 WHERE board_id=$1 AND status='pending'", [resourceId, now()]); await audit(tx, p.id, 'post.publish_pending', resourceId, resourceId); }
         await emit(tx, resourceId, 'settings'); await audit(tx, p.id, data.state && data.state !== access.board.state ? `board.${data.state}` : 'board.update', resourceId, resourceId);
       });
       return json(await getBoardView(p, resourceId));
@@ -199,7 +219,7 @@ export async function handleBoards(req: Request, segments: string[]): Promise<Re
       const data = await input(req, z.object({ include_posts: z.boolean().default(false) }));
       const duplicateId = await db.transaction(async tx => {
         const access = await lockAccess(tx, p, resourceId); managed(access);
-        const source = access.board, duplicate = await createBoard(tx, p, { title: `${source.title.slice(0, 193)} 사본`, description: source.description, format: source.format, color: source.color, participation_mode: source.participation_mode, moderation: source.moderation, anonymous_display: source.anonymous_display }, source);
+        const source = access.board, duplicate = await createBoard(tx, p, { title: `${source.title.slice(0, 193)} 사본`, description: source.description, format: source.format, color: source.color, participation_mode: source.participation_mode, moderation: source.moderation, anonymous_display: source.anonymous_display, allow_comments:source.allow_comments, allow_reactions:source.allow_reactions, reaction_mode:source.reaction_mode, word_filter:source.word_filter }, source);
         await tx.run('UPDATE boards SET column_width=$2,font_scale=$3,card_density=$4,background_style=$5 WHERE id=$1',[duplicate,source.column_width??300,source.font_scale??'normal',source.card_density??'comfortable',source.background_style??'gradient']);
         const mapping = new Map<string, string>();
         for (const item of await tx.all<Section>('SELECT * FROM sections WHERE board_id=$1 AND deleted_at IS NULL', [resourceId])) { const sectionId = id(); mapping.set(item.id, sectionId); await tx.run('INSERT INTO sections(id,board_id,title,rank) VALUES($1,$2,$3,$4)', [sectionId, duplicate, item.title, item.rank]); }
@@ -222,14 +242,16 @@ export async function handleBoards(req: Request, segments: string[]): Promise<Re
         if (idem) { const prior = await tx.one<{ result_id: string }>('SELECT result_id FROM idempotency WHERE principal_id=$1 AND key=$2', [p.id, idem]); if (prior) { const existing = await tx.one<Post>('SELECT * FROM posts WHERE id=$1', [prior.result_id]); if (!existing || existing.board_id !== resourceId || existing.author_id !== p.id || existing.title !== data.title || existing.body !== data.body || existing.link !== (data.link || null) || existing.section_id !== (data.section_id ?? null) || existing.color !== data.color) fail(409, 'CONFLICT', '같은 재시도 키로 다른 글을 작성할 수 없습니다.'); const files = await tx.all<{id:string}>('SELECT id FROM attachments WHERE post_id=$1', [existing.id]); if (JSON.stringify(files.map(file => file.id).sort()) !== JSON.stringify([...new Set(data.attachment_ids)].sort())) fail(409, 'CONFLICT', '같은 재시도 키로 첨부 파일을 바꿀 수 없습니다.');
           // A replayed post may carry a draft saved after the first attempt failed in transit; it is already published.
           if (data.draft_id) await tx.run('DELETE FROM post_drafts WHERE id=$1 AND board_id=$2 AND principal_id=$3', [data.draft_id, resourceId, p.id]);
-          return { post_id: existing.id, view: await viewAfterWrite(tx, p, access) }; } }
+          return { post_id: existing.id, filtered:Boolean(existing.filter_reason), view: await viewAfterWrite(tx, p, access) }; } }
         await consumeDraft(tx,p,resourceId,{draft_id:data.draft_id,draft_version:data.draft_version,edit_post_id:null},access);
         await limit(tx, p, resourceId, 'post', 10);
-        const postId = id(), timestamp = now(), status = access.board.moderation && !access.can_manage ? 'pending' : 'published';
-        await tx.run('INSERT INTO posts(id,board_id,section_id,author_id,title,body,link,status,color,rank,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)', [postId, resourceId, data.section_id ?? null, p.id, data.title, data.body, data.link || null, status, data.color, await nextRank(tx, resourceId, data.section_id ?? null), timestamp]);
-        await attach(tx, p, resourceId, postId, data.attachment_ids);
+        const filtered = !access.can_manage && access.board.word_filter && [data.title, data.body, data.link ?? ''].some(hasInappropriateWords);
+        const postId = id(), timestamp = now(), status = !access.can_manage && (access.board.moderation || filtered) ? 'pending' : 'published';
+        await tx.run('INSERT INTO posts(id,board_id,section_id,author_id,title,body,link,status,color,rank,created_at,updated_at,filter_reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12)', [postId, resourceId, data.section_id ?? null, p.id, data.title, data.body, data.link || null, status, data.color, await nextRank(tx, resourceId, data.section_id ?? null), timestamp, filtered ? 'word_filter' : null]);
+        if (data.attachment_ids.length) await attach(tx, p, resourceId, postId, data.attachment_ids);
         if (idem) await tx.run('INSERT INTO idempotency(principal_id,key,result_id,created_at) VALUES($1,$2,$3,$4)', [p.id, idem, postId, timestamp]);
-        await touch(tx, resourceId, 'post'); return { post_id: postId, view: await viewAfterWrite(tx, p, access) };
+        await audit(tx, p.id, filtered ? 'post.filtered' : 'post.create', postId, resourceId);
+        await touch(tx, resourceId, 'post'); return { post_id: postId, filtered, view: await viewAfterWrite(tx, p, access) };
       });
       return json(result, 201);
     }
@@ -266,13 +288,17 @@ export async function handleBoards(req: Request, segments: string[]): Promise<Re
         if (patch.rank !== undefined && !access.can_manage) fail(403, 'FORBIDDEN', '정렬은 교사만 변경할 수 있습니다.');
         const data = { ...post, ...patch };
         if (!data.title.trim() && !data.body.trim() && !data.link) hasContent(data, patch.attachment_ids?.length ?? Number((await tx.one<{ n: string }>('SELECT count(*) AS n FROM attachments WHERE post_id=$1', [post.id]))?.n ?? 0));
-        if (data.section_id !== post.section_id && !canCreatePost(access, data.section_id)) fail(403, 'FORBIDDEN', '이 섹션으로 이동할 수 없습니다.');
-        await section(tx, original.board_id, data.section_id);
-        await tx.run('UPDATE posts SET title=$2,body=$3,section_id=$4,link=$5,color=$6,status=$7,version=version+1,updated_at=$8,rank=$9 WHERE id=$1', [resourceId, data.title, data.body, data.section_id, data.link || null, data.color, access.board.moderation && !access.can_manage ? 'pending' : post.status, now(), data.rank]);
+        if (data.section_id !== post.section_id) {
+          if (!canCreatePost(access, data.section_id)) fail(403, 'FORBIDDEN', '이 섹션으로 이동할 수 없습니다.');
+          await section(tx, original.board_id, data.section_id);
+        }
+        const filtered = !access.can_manage && access.board.word_filter && [data.title, data.body, data.link ?? ''].some(hasInappropriateWords);
+        await tx.run('UPDATE posts SET title=$2,body=$3,section_id=$4,link=$5,color=$6,status=$7,version=version+1,updated_at=$8,rank=$9,filter_reason=$10 WHERE id=$1', [resourceId, data.title, data.body, data.section_id, data.link || null, data.color, !access.can_manage && (access.board.moderation || filtered) ? 'pending' : post.status, now(), data.rank, filtered ? 'word_filter' : post.filter_reason ?? null]);
         if (patch.attachment_ids !== undefined) await attach(tx, p, original.board_id, resourceId, patch.attachment_ids);
         await touch(tx, original.board_id, 'post');
+        await audit(tx, p.id, filtered ? 'post.filtered' : 'post.update', resourceId, original.board_id);
         if (access.can_manage && data.section_id !== post.section_id) await audit(tx, p.id, 'post.move', resourceId, original.board_id);
-        return viewAfterWrite(tx, p, access);
+        return { ...await viewAfterWrite(tx, p, access), filtered:filtered || Boolean(post.filter_reason) };
       }));
     }
     if (!child && req.method === 'DELETE') {
@@ -281,11 +307,11 @@ export async function handleBoards(req: Request, segments: string[]): Promise<Re
     }
     if (child === 'moderation' && req.method === 'POST') {
       const data = await input(req, z.object({ version: z.number().int().positive(), status: z.enum(['published', 'rejected', 'hidden']) }));
-      return json(await db.transaction(async tx => { const access = await lockAccess(tx, p, original.board_id); managed(access); const post = await tx.one<Post>('SELECT * FROM posts WHERE id=$1 FOR UPDATE', [resourceId]); if (!post || post.status === 'deleted') fail(404, 'NOT_FOUND', '글을 찾을 수 없습니다.'); checkVersion(post.version, data.version); await tx.run('UPDATE posts SET status=$2,version=version+1,updated_at=$3 WHERE id=$1', [resourceId, data.status, now()]); await touch(tx, original.board_id, 'moderation'); await audit(tx, p.id, `post.${data.status}`, resourceId, original.board_id); return viewAfterWrite(tx, p, access); }));
+      return json(await db.transaction(async tx => { const access = await lockAccess(tx, p, original.board_id); managed(access); const post = await tx.one<Post>('SELECT * FROM posts WHERE id=$1 FOR UPDATE', [resourceId]); if (!post || post.status === 'deleted') fail(404, 'NOT_FOUND', '글을 찾을 수 없습니다.'); checkVersion(post.version, data.version); await tx.run("UPDATE posts SET status=$2,filter_reason=CASE WHEN $2='published' THEN NULL ELSE filter_reason END,version=version+1,updated_at=$3 WHERE id=$1", [resourceId, data.status, now()]); await touch(tx, original.board_id, 'moderation'); await audit(tx, p.id, `post.${data.status}`, resourceId, original.board_id); return viewAfterWrite(tx, p, access); }));
     }
     if (child === 'comments' && req.method === 'POST') {
       const data = await input(req, z.object({ body: z.string().trim().min(1).max(2000) })), idem = key(req, `comment:${resourceId}`);
-      return json(await db.transaction(async tx => { const access = await lockAccess(tx, p, original.board_id); const post = await tx.one<Post>('SELECT * FROM posts WHERE id=$1', [resourceId]); if (!post || !canReadPost(access, p, post)) fail(404, 'NOT_FOUND', '글을 찾을 수 없습니다.'); writable(access); if (!canWritePost(access, p, post)) fail(403, 'FORBIDDEN', '이 글에는 댓글 작성 권한이 없습니다.'); if (!access.board.allow_comments) fail(403, 'FORBIDDEN', '댓글이 꺼져 있습니다.'); if (idem && await tx.one('SELECT result_id FROM idempotency WHERE principal_id=$1 AND key=$2', [p.id, idem])) return viewAfterWrite(tx, p, access); await limit(tx, p, original.board_id, 'comment', 30); const commentId = id(); await tx.run('INSERT INTO comments(id,post_id,author_id,body,created_at) VALUES($1,$2,$3,$4,$5)', [commentId, resourceId, p.id, data.body, now()]); if (idem) await tx.run('INSERT INTO idempotency(principal_id,key,result_id,created_at) VALUES($1,$2,$3,$4)', [p.id, idem, commentId, now()]); await touch(tx, original.board_id, 'comment'); return viewAfterWrite(tx, p, access); }));
+      return json(await db.transaction(async tx => { const access = await lockAccess(tx, p, original.board_id); const post = await tx.one<Post>('SELECT * FROM posts WHERE id=$1', [resourceId]); if (!post || !canReadPost(access, p, post)) fail(404, 'NOT_FOUND', '글을 찾을 수 없습니다.'); writable(access); if (!canWritePost(access, p, post)) fail(403, 'FORBIDDEN', '이 글에는 댓글 작성 권한이 없습니다.'); if (!access.board.allow_comments) fail(403, 'FORBIDDEN', '댓글이 꺼져 있습니다.'); if (idem && await tx.one('SELECT result_id FROM idempotency WHERE principal_id=$1 AND key=$2', [p.id, idem])) return viewAfterWrite(tx, p, access); if (!access.can_manage && access.board.word_filter && hasInappropriateWords(data.body)) fail(400, 'INAPPROPRIATE', '부적절한 표현이 있어 댓글을 올릴 수 없습니다.'); await limit(tx, p, original.board_id, 'comment', 30); const commentId = id(); await tx.run('INSERT INTO comments(id,post_id,author_id,body,created_at) VALUES($1,$2,$3,$4,$5)', [commentId, resourceId, p.id, data.body, now()]); if (idem) await tx.run('INSERT INTO idempotency(principal_id,key,result_id,created_at) VALUES($1,$2,$3,$4)', [p.id, idem, commentId, now()]); await touch(tx, original.board_id, 'comment'); return viewAfterWrite(tx, p, access); }));
     }
     if (child === 'comments' && childId && req.method === 'DELETE') {
       // Authors remove their own comment while the activity is open; managers remove any comment (recorded in the teacher log).
@@ -301,9 +327,9 @@ export async function handleBoards(req: Request, segments: string[]): Promise<Re
         return viewAfterWrite(tx, p, access);
       }));
     }
-    if (child === 'reaction' && req.method === 'PUT') {
-      const data = await input(req, z.object({ liked: z.boolean() }));
-      return json(await db.transaction(async tx => { const access = await lockAccess(tx, p, original.board_id); const post = await tx.one<Post>('SELECT * FROM posts WHERE id=$1', [resourceId]); if (!post || !canReadPost(access, p, post)) fail(404, 'NOT_FOUND', '글을 찾을 수 없습니다.'); writable(access); if (!canWritePost(access, p, post)) fail(403, 'FORBIDDEN', '이 글에는 반응 권한이 없습니다.'); if (!access.board.allow_reactions) fail(403, 'FORBIDDEN', '좋아요가 꺼져 있습니다.'); if (data.liked) await tx.run('INSERT INTO reactions(post_id,principal_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [resourceId, p.id]); else await tx.run('DELETE FROM reactions WHERE post_id=$1 AND principal_id=$2', [resourceId, p.id]); await touch(tx, original.board_id, 'reaction'); return viewAfterWrite(tx, p, access); }));
+    if ((child === 'reaction' && req.method === 'PUT') || (child === 'grade' && ['PUT', 'DELETE'].includes(req.method))) {
+      await changePostInteraction(req, db, p, original, child);
+      return json(await getBoardView(p, original.board_id));
     }
   }
   return null;

@@ -153,23 +153,27 @@ it('uses the same embed in presentation mode and excludes pending posts', () => 
   expect(screen.getByTitle('YouTube 동영상').getAttribute('src')).toBe('https://www.youtube-nocookie.com/embed/Abc123_-xyz');
   expect(screen.getByText('1 / 3')).toBeTruthy();
 });
-it('sorts within sections, retains manual order and disables both drag paths for automatic sorting', async () => {
-  view.posts = [0, 1, 2].map((n) => ({ ...view.posts[n], section_id: 'section-1', rank: (n + 1) * 100, created_at: `2026-10-${[14, 12, 13][n]}T00:00:00Z`, likes: [2, 5, 1][n] }));
+it.each(['columns', 'wall', 'grid', 'timeline', 'table'] as const)('sorts within sections in %s and limits manual dragging to columns', async format => {
+  view.board.format = format;
+  view.posts = [0, 1, 2].map((n) => ({ ...view.posts[n], section_id: 'section-1', rank: (n + 1) * 100, created_at: `2026-10-${[14, 12, 13][n]}T00:00:00Z`, likes: [2, 5, 1][n], reactions: {mode:'like',count:[2, 5, 1][n],mine:null} }));
   await ready(); const select = screen.getByRole('combobox', { name: '글 정렬' });
-  const order = () => Array.from(document.querySelectorAll('article[data-post-id]')).map(item => item.getAttribute('data-post-id'));
+  const order = () => Array.from(document.querySelectorAll('article[data-post-id], tbody tr[id]')).map(item => item.id.slice('post-'.length));
   expect(order()).toEqual(['post-0', 'post-1', 'post-2']);
   for (const [value, expected] of [['newest', ['post-0', 'post-2', 'post-1']], ['oldest', ['post-1', 'post-2', 'post-0']], ['likes', ['post-1', 'post-0', 'post-2']]] as const) {
     fireEvent.change(select, { target: { value } }); expect(order()).toEqual(expected); expect(document.querySelector('[draggable="true"]')).toBeNull();
   }
   await hold(card('post-0')); fireEvent.pointerUp(document, pointer); expect(requests()).toHaveLength(0);
-  fireEvent.change(select, { target: { value: 'manual' } }); expect(order()).toEqual(['post-0', 'post-1', 'post-2']); expect(card('post-0').draggable).toBe(true);
+  fireEvent.change(select, { target: { value: 'manual' } }); expect(order()).toEqual(['post-0', 'post-1', 'post-2']); expect(card('post-0').draggable).toBe(format === 'columns');
 });
-it('filters teacher statuses, keeps the approval badge, and remembers only option keys per board', async () => {
+it.each(['columns', 'timeline', 'table'] as const)('includes word-filter pending posts in %s status filters and persists only option keys', async format => {
+  view.board.format = format;
+  view.posts[3].status = 'pending'; view.posts[3].filter_reason = 'word_filter';
   view.posts[0].status = 'pending'; view.posts[1].status = 'hidden'; view.posts[2].status = 'rejected';
   await ready(); const status = screen.getByRole('combobox', { name: '글 상태' });
-  expect(screen.getByRole('button', { name: '승인 대기 1' }).textContent).toBe('1');
+  expect(screen.getByRole('button', { name: '승인 대기 2' }).textContent).toBe('2');
   for (const [value, id] of [['pending', 'post-0'], ['hidden', 'post-1'], ['rejected', 'post-2']]) {
-    fireEvent.change(status, { target: { value } }); expect(document.querySelectorAll('article[data-post-id]')).toHaveLength(1); expect(card(id)).toBeTruthy();
+    fireEvent.change(status, { target: { value } }); expect(document.querySelectorAll('article[data-post-id], tbody tr[id]')).toHaveLength(value === 'pending' ? 2 : 1); expect(card(id)).toBeTruthy();
+    if (value === 'pending') { expect(card('post-3')).toBeTruthy(); expect(screen.getByText('표현 필터')).toBeTruthy(); }
   }
   fireEvent.change(screen.getByRole('combobox', { name: '글 정렬' }), { target: { value: 'likes' } });
   expect(Object.values(window.sessionStorage).sort()).toEqual(['likes', 'rejected']);
@@ -183,7 +187,9 @@ it('ignores a saved teacher filter after switching to a student and keeps keyboa
   fireEvent.change(screen.getByRole('combobox', { name: '글 정렬' }), { target: { value: 'likes' } });
   const menu = card('post-0').querySelector('details')!; menu.open = true;
   fireEvent.click(within(menu).getByRole('button', { name: '글 앞으로 이동' }));
-  await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/posts/post-0/order', expect.objectContaining({ method: 'POST', body: JSON.stringify({ direction: 'up', version: 1 }) })));
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/posts/post-0/order', expect.objectContaining({ method: 'POST', body: expect.any(String) })));
+  const move = vi.mocked(fetch).mock.calls.find(([path]) => path === '/api/posts/post-0/order')!;
+  expect(JSON.parse(String(move[1]?.body))).toEqual({direction:'up',version:1});
 });
 
 it('counts only new comments on my posts, marks them read on opening and jumps through hidden filters', async () => {
@@ -204,8 +210,14 @@ it('counts only new comments on my posts, marks them read on opening and jumps t
   await waitFor(() => expect(scroll).toHaveBeenCalled());
   cleanup(); await ready(); expect(screen.getByRole('button', { name: '알림 0개' })).toBeTruthy();
 });
-it('notifies observed approvals/rejections without mistaking ordinary post edits for approval', async () => {
-  view.posts[0].is_mine = true; view.posts[0].status = 'pending'; await ready();
+it.each(['like', 'vote', 'star', 'grade'] as const)('keeps filtered-post notifications with %s reactions and ignores interaction changes', async mode => {
+  view.board.reaction_mode = mode;
+  view.posts = view.posts.map(post => ({...post,reactions:{mode,count:0,mine:null}}));
+  view.posts[0].is_mine = true; view.posts[0].status = 'pending'; view.posts[0].filtered = true; await ready();
+  view = structuredClone(view); view.posts[0].version++;
+  if (mode === 'grade') view.posts[0].grade = 91;
+  else { view.posts[0].likes = 1; view.posts[0].reactions = {mode,count:1,mine:1,up:1,down:0,average:1}; }
+  await act(async () => { await live.refresh(); }); expect(screen.getByRole('button', {name:'알림 0개'})).toBeTruthy();
   view = structuredClone(view); view.posts[0].status = 'published'; view.posts[0].version++; view.posts[0].updated_at = '2026-10-13T00:00:00Z';
   await act(async () => { await live.refresh(); }); expect(screen.getByRole('button', { name: '알림 1개' })).toBeTruthy();
   view = structuredClone(view); view.posts[0].body = '수정된 글'; view.posts[0].version++; view.posts[0].updated_at = '2026-10-14T00:00:00Z';
@@ -262,4 +274,36 @@ it('keeps sorting and notifications within the remaining group after a group sha
   expect(card('post-0')).toBeTruthy(); expect(card('post-1')).toBeNull();
   expect(screen.queryByRole('combobox', { name: '글 상태' })).toBeNull();
   expect(document.querySelector('[draggable="true"]')).toBeNull(); expect(requests()).toHaveLength(0);
+});
+
+it.each(['timeline', 'table'] as const)('renders embeds and audio in %s cards/details without enabling touch drag', async format => {
+  view.board.format = format;
+  view.posts[0].link = 'https://youtu.be/Abc123_-xyz';
+  view.posts[0].attachments = [{id:'voice',name:'voice.webm',mime:'audio/webm',bytes:64,status:'ready'}];
+  await ready();
+  if (format === 'table') fireEvent.click(within(screen.getByRole('table')).getByRole('button', {name:view.posts[0].title}));
+  const mediaCard = card('post-0');
+  expect(within(mediaCard).getByTitle('YouTube 동영상').getAttribute('src')).toBe('https://www.youtube-nocookie.com/embed/Abc123_-xyz');
+  expect(within(mediaCard).getByRole('link', {name:/youtu.be/}).getAttribute('href')).toBe(view.posts[0].link);
+  const audio = mediaCard.querySelector('audio')!;
+  expect(audio.getAttribute('src')).toBe('/api/attachments/voice/content');
+  expect(audio.controls).toBe(true); expect(audio.preload).toBe('none');
+  expect(document.querySelector('[draggable="true"]')).toBeNull();
+  await hold(mediaCard); fireEvent.pointerUp(document, pointer);
+  expect(document.querySelector('.board-touch-dragging')).toBeNull(); expect(requests()).toHaveLength(0);
+});
+
+it('resorts by likes after a versioned reaction response without creating a notification', async () => {
+  view.posts = view.posts.slice(0, 2).map(post => ({...post,section_id:'section-1',is_mine:true}));
+  await ready();
+  fireEvent.change(screen.getByRole('combobox', {name:'글 정렬'}), {target:{value:'likes'}});
+  const order = () => [...document.querySelectorAll('article[data-post-id]')].map(post => post.id);
+  expect(order()).toEqual(['post-post-1','post-post-0']);
+  view = structuredClone(view);
+  view.posts[0] = {...view.posts[0],version:2,likes:3,liked:true,reactions:{mode:'like',count:3,mine:1}};
+  fireEvent.click(within(card('post-0')).getByRole('button', {name:'좋아요'}));
+  await waitFor(() => expect(order()).toEqual(['post-post-0','post-post-1']));
+  expect(fetch).toHaveBeenCalledWith('/api/posts/post-0/reaction', expect.objectContaining({method:'PUT',body:JSON.stringify({version:1,value:1}),headers:expect.objectContaining({'Idempotency-Key':expect.any(String)})}));
+  expect(within(card('post-0')).getByRole('button', {name:'좋아요 취소'}).textContent).toBe('3');
+  expect(screen.getByRole('button', {name:'알림 0개'})).toBeTruthy();
 });

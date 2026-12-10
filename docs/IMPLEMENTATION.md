@@ -148,3 +148,21 @@ PR 필수 검사는 타입 검사·린트·관련 단위 및 API 테스트·빌�
 - 파일 프록시에서 권한 확인 후 단일 HTTP Range(206/416)를 처리하며 Supabase 응답 스트림 또는 로컬 파일 범위를 전달한다. 음성은 inline, 이미지와 동일한 private 1일 캐시를 사용한다.
 - 새 마이그레이션 202612100003은 classroom-images 버킷의 오디오 MIME 허용 목록 및 부분 고유 인덱스를 추가한다. 기존 마이그레이션·버킷 크기·브라우저 직접 접근 권한은 변경하지 않는다.
 - 카드·상세·발표는 audio controls/preload=none을 사용한다. 같은 출처의 마이크 및 self/blob 미디어 CSP만 허용한다. 영상 녹화는 미구현, iOS Safari/Android Chrome 실기기 및 원격 Storage 적용은 미검증이다.
+
+## 2026-12-10 배치 2 계약
+
+- `202612100001_padlet_gap.sql` 하나를 추가한다. `schema.ts` 끝에 동일 DDL을 추가하며 기존 마이그레이션은 수정하지 않는다. format CHECK 재정의, `boards.reaction_mode/word_filter`, `reactions.value`, `posts.filter_reason`, `post_grades`를 포함한다. 새 테이블 RLS 및 브라우저 역할 REVOKE는 마이그레이션/보안 템플릿 양쪽에 적용한다.
+- `PostView.reactions={mode,count,mine,up?,down?,average?}`. 기존 `likes/liked`는 현재 모드의 집계/값 1 선택 여부를 호환용으로 유지한다. grade 모드에서는 해당 작성자와 관리자에게만 `grade:number|null`을 추가한다. `filter_reason`은 관리자만, `filtered`는 작성자만 받는다. 글 생성 응답과 수정 응답에는 작성 결과 안내용 `filtered`를 제공한다.
+- `PUT posts/:id/reaction`: `{version,value?}` 또는 호환 입력 `{version,liked}`. like는 값 1 토글, vote는 ±1 토글, star는 1~5 설정(같은 값 재입력은 유지). vote/star의 값 생략은 삭제다. 모든 요청에 글 version이 필요하고 재시도는 `Idempotency-Key`로 중복 변경을 막는다. 같은 키의 다른 입력은 409다.
+- `PUT/DELETE posts/:id/grade`: 관리 교사만 `{version,value:0..100}` / `{version}`. board `FOR UPDATE` 이후 접근 권한 재계산, 글 잠금·version 비교, 변경·version 증가·emit·audit를 같은 트랜잭션에서 수행한다. 값·필터 원문은 감사 기록과 실시간 알림에 넣지 않는다.
+- 점수는 조회 가능한 글 중 관리자/작성자 대상 ID만 한 쿼리로 가져온다. 모든 글 조회·실시간 재조회·CSV는 공통 BoardView 필터를 사용한다. CSV는 조회 직전에도 `can_manage`를 확인하고 점수·모드별 요약 열을 제공한다. 발표는 점수·필터 사유를 렌더링하지 않는다. 활동 API는 관리자 전용이다.
+- 필터는 로컬 코드 단어 목록, NFKC/대소문자·공백·문장부호·기호·제로폭·반복 문자 정규화 및 안전 합성어 예외를 사용한다. 판정은 문맥 분석이 아니므로 교사가 승인/설정으로 조정한다. 필터 사유는 개별/일괄 공개 승인 때만 지운다.
+- 학교 암호화 백업과 Node 백업 모두 새 점수 테이블을 포함한다. 이전 학교 백업의 점수 테이블 누락은 빈 데이터로 처리하며 기존 점수를 지우지 않는다.
+- UI는 새 컴포넌트(`format-posts`, `reaction-controls`, `post-actions`, `template-picker`, `interaction-settings`)와 별도 CSS로 분리한다. `index.tsx`는 연결·형식 옵션·저장 결과 안내만 확장한다.
+
+## 2026-12-10 네 배치 통합 계약
+
+- 마이그레이션은 `202612100001_padlet_gap.sql` → `202612100002_group_shares.sql` → `202612100003_audio_attachments.sql` 순서다. PGlite 스키마에도 형식/공유 CHECK 변경, 반응·표현 필터 열, 비공개 점수 테이블, 음성 부분 고유 인덱스를 모두 유지한다.
+- `view()`는 `canReadSection`과 `canReadPost`로 읽기 범위를 확정한 뒤, 해당 records 중 관리자 또는 작성자에게 허용된 글의 점수만 조회한다. 모둠 이동·회수 후에는 이전 모둠의 본인 글도 점수 조회 대상에서 빠진다. 생성 및 이동에는 공통 `canCreatePost` 검사를 사용하고 비관리자의 생성·수정에는 표현 필터를 적용한다.
+- 타임라인·표도 기존 최신/오래된/좋아요 정렬을 섹션 안에서 유지한다. 직접 정렬은 섹션/글 rank 순이며 터치·펜/HTML5 드래그는 교사의 열 형식 직접 정렬에서만 제공한다. 타임라인 카드와 표 상세는 공통 카드의 링크 임베드·음성을 그대로 표시한다.
+- 표현 필터에 걸린 글은 일반 승인 대기 글과 함께 상태 필터와 대기 수에 포함한다. 반응/점수 변경만으로 승인 알림을 만들지 않고, 본인 글의 실제 승인·반려 상태 전환과 댓글을 알린다.
