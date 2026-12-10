@@ -1,3 +1,4 @@
+import { checkAudioCount } from '@server/media/policy';
 import { z } from 'zod';
 import type { Attachment, Post, PostDraft, Principal } from '@contracts';
 import { getDb, now, type Database } from '@db';
@@ -34,10 +35,13 @@ async function allowed(tx: Database, p: Principal, access: BoardAccess, data: Pi
 }
 async function attachments(tx: Database, p: Principal, boardId: string, data: Pick<PostDraft, 'attachment_ids' | 'edit_post_id'>) {
   if (new Set(data.attachment_ids).size !== data.attachment_ids.length) fail(400, 'UPLOAD_REJECTED', '첨부 파일이 중복되었습니다.');
+  const selected: Attachment[] = [];
   for (const attachmentId of data.attachment_ids) {
     const file = await tx.one<Attachment>('SELECT * FROM attachments WHERE id=$1 FOR UPDATE', [attachmentId]);
     if (!file || file.board_id !== boardId || file.status !== 'ready' || (file.post_id && file.post_id !== data.edit_post_id) || (file.uploader_id !== p.id && (!data.edit_post_id || file.post_id !== data.edit_post_id))) fail(400, 'UPLOAD_REJECTED', '첨부 파일의 소유권과 업로드 상태를 확인해주세요.');
+    selected.push(file);
   }
+  checkAudioCount(selected);
 }
 async function checkEditVersion(tx: Database, data: Pick<PostDraft, 'edit_post_id' | 'edit_post_version'>) {
   if (data.edit_post_id) {
@@ -83,7 +87,16 @@ export async function handleDrafts(req: Request, segments: string[]): Promise<Re
       const visible: PostDraft[] = [];
       for (const draft of rows) if ((!draftId || draft.id === draftId) && await allowed(tx, p, access, draft, false)) visible.push(normalizeDraft(draft));
       if (draftId && !visible.length) fail(404, 'NOT_FOUND', '초안을 찾을 수 없습니다.');
-      return draftId ? visible[0] : visible;
+      if (draftId) {
+        const draft = visible[0];
+        const post = draft.edit_post_id ? await tx.one<Post>('SELECT * FROM posts WHERE id=$1', [draft.edit_post_id]) : null;
+        const editId = post && canReadPost(access, p, post) ? post.id : null;
+        draft.attachments = await tx.all<NonNullable<PostDraft['attachments']>[number]>(
+          'SELECT id,name,mime,bytes,status FROM attachments WHERE id=ANY($1::text[]) AND board_id=$2 AND (uploader_id=$3 OR post_id=$4) AND (post_id IS NULL OR post_id=$4) AND status=$5',
+          [draft.attachment_ids, boardId, p.id, editId, 'ready']);
+        return draft;
+      }
+      return visible;
     }));
   }
   if (!z.uuid().safeParse(draftId).success) fail(400, 'INVALID_INPUT', '초안 식별자가 올바르지 않습니다.');

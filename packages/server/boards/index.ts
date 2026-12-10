@@ -1,3 +1,4 @@
+import { checkAudioCount } from '@server/media/policy';
 import { z } from 'zod';
 import { boardInput, postInput, type Board, type BoardView, type Post, type PostView, type Principal, type Attachment, type Section } from '@contracts';
 import { getDb, id, now, emit, audit, type Database } from '@db';
@@ -82,10 +83,13 @@ function writePost(access: Access, p: Principal, post: Post) {
 }
 async function attach(tx: Database, p: Principal, boardId: string, postId: string, attachmentIds: string[]) {
   const unique = [...new Set(attachmentIds)];
+  const selected: Attachment[] = [];
   for (const attachmentId of unique) {
     const file = await tx.one<Attachment>('SELECT * FROM attachments WHERE id=$1 FOR UPDATE', [attachmentId]);
     if (!file || file.board_id !== boardId || file.status !== 'ready' || (file.post_id && file.post_id !== postId) || (file.uploader_id !== p.id && file.post_id !== postId)) fail(400, 'UPLOAD_REJECTED', '첨부 파일의 소유권과 업로드 상태를 확인해주세요.');
+    selected.push(file);
   }
+  checkAudioCount(selected);
   const current = await tx.all<Attachment>('SELECT * FROM attachments WHERE post_id=$1', [postId]);
   for (const file of current) if (!unique.includes(file.id)) await tx.run('UPDATE attachments SET post_id=NULL WHERE id=$1', [file.id]);
   for (const attachmentId of unique) await tx.run('UPDATE attachments SET post_id=$2 WHERE id=$1', [attachmentId, postId]);

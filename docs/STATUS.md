@@ -20,7 +20,8 @@
 |HOME-01|내/초대 게시판·검색·즐겨찾기·수정 시각 정렬|별도 최근 방문 기록|
 |BOARD-01|생성·편집·복제·휴지통·복원·열기/닫기 구현|휴지통 자동 정리; 글 복제는 공개 텍스트/링크만 포함, 파일·댓글 제외|
 |LAYOUT-01|벽·격자·열·섹션·이름 수정·글 순서 버튼·형식 전환 구현|드래그 이동과 추가 정렬 UX|
-|POST-01|제목·본문·링크·사진 자동 압축·수정·삭제 구현; 무료 배포는 1MB 이하 이미지만 허용|장기 보관되는 개인 초안, 미디어 고급 미리보기; 문서·영상은 링크 공유|
+|POST-01|제목·본문·링크·사진 자동 압축·수정·삭제 구현; 무료 배포는 1MB 이하 이미지·음성 허용|장기 보관되는 개인 초안, 미디어 고급 미리보기; 문서·영상은 링크 공유|
+|POST-02|음성 녹음·재생 구현(90초/1MB, 글당 1개·첨부 총 5개), 미리 듣기·다시 녹음·삭제·Range 다운로드|영상·화면 녹화 미구현; iOS Safari/Android Chrome 실기기 미검증|
 |LIVE-01|DB outbox·Supabase private 무본문 알림·재조회·권한 기반 단기 토큰; Node 모드는 SSE 유지|무료 Realtime 동시 200연결 내 파일럿·실환경 부하 검증; 학교 전체 500세션은 후속 목표|
 |INTERACT-01|댓글·좋아요·허용 스위치 구현|실기기 상호작용 검증|
 |MOD-01|승인·반려·숨김·재승인·닫기·세션 차단 구현|익명 신규 기기의 동일인 차단은 보장 불가|
@@ -239,3 +240,56 @@ Supabase 보안 advisor에는 오류/경고가 없었으며, 앱 테이블의 �
 - 검증 완료: `npm run check` 성공. 전체 229개 테스트(신규 서버 8·UI 8), 타입 검사·린트·Vite 빌드·Wrangler dry-run·workerd smoke 통과. `git diff --check` 통과. [UI 코드 검토 기록](reviews/2026-11-05-admin-boards.md).
 - GitHub 반영 완료: 구현 커밋 `85fe0a9`를 원격 `feat/admin-board-management` 브랜치에 push했다. 기존 로컬 작업 브랜치 `feat/self-host`에서 커밋했으므로 입력 버전 `b94f06f`의 자체 서버 준비 변경도 이 기능 브랜치에 포함된다. `main` 병합·운영 배포는 수행하지 않았다.
 - 미검증: 실제 브라우저의 모바일/키보드·학교 계정·원격 배포. 로컬 미리보기는 `listen EPERM 127.0.0.1:5176`으로 실행이 차단됐다.
+
+## 2026-12-10 배치 4 — 음성 녹음 첨부 (로컬 구현·검증 완료)
+
+- 브랜치 `feat/padlet-gap-b4`. 구현 완료, 전체 `npm run check` 종료 코드 0. 타입 검사·린트·테스트·정적 빌드·Worker dry-run·workerd smoke 통과. 테스트는 변경 전 26파일/229개 → 변경 후 28파일/292개(+63). 마지막 주석 보완 후 `npm run lint`도 경고 없이 통과했다.
+- MediaRecorder 녹음(90초/1MB), 기존 첨부 업로드·초안 복원·카드/상세/발표 재생, Worker/Node 권한 프록시의 Range 206/416을 구현했다. audio/webm·audio/ogg·audio/mp4 허용, x-m4a 정규화, MIME/헤더 불일치·video 거부 및 ClamAV 경로를 검사한다.
+- `202612100003_audio_attachments.sql`: classroom-images 오디오 MIME 추가, 기존 1MB 버킷 한도와 school-backups 12MB 한도 유지, 글당 음성 1개 부분 고유 인덱스. PGlite schema에도 동일 인덱스 추가. 기존 마이그레이션은 수정하지 않았다.
+- 원격 DB/Storage·배포·커밋·푸시는 수행하지 않음. 영상 녹화 미구현. iOS Safari/Android Chrome 실기기 녹음·재생·탐색, 실제 Supabase Range 응답은 미검증(HTTP 대역/합성 헤더 사용). 시그니처 검증은 완전한 미디어 디코딩이 아니며 90초는 녹음 UI에서 제한한다.
+- UI 검수: 코드 및 jsdom 상호작용 검사 통과(16개 신규 UI 테스트). 실제 브라우저 시각/390px/키보드 렌더링 검수는 미실행. 기존 디자인 토큰을 유지하며 새 녹음 버튼은 48px 높이, 한국어 줄바꿈·폰트 상속·감소된 모션을 적용했다.
+
+- 테스트는 메모리 PGlite, 임시 로컬 파일, 합성 컨테이너 헤더와 Supabase/ClamAV/MediaRecorder 대역을 사용했다. 실제 ClamAV 데몬·원격 공급자·실기기 검증은 수행하지 않았다. `DATABASE_URL`·`CLAMAV_HOST`를 제거한 검사 프로세스로 원격 접속을 방지했고 `.env*` 값은 읽지 않았다.
+- 공유 `node_modules` 링크 때문에 최초 테스트의 Vite 캐시 쓰기가 거부됐다. 권한 확대 요청도 거부되어, 패키지를 수정·설치하지 않고 워크트리 내부 임시 캐시를 사용한 뒤 기존 링크를 복원했다. Wrangler 로그 폴더 쓰기 경고는 `WRANGLER_LOG_PATH=/private/tmp/padlet-b4-wrangler-final.log`로 해결했다. smoke 포트 충돌은 없었다.
+- 로컬 실행 로그: [변경 전 테스트](/private/tmp/padlet-b4-tests-before.log), [최종 전체 검사](/private/tmp/padlet-b4-check-final.log), [최종 린트](/private/tmp/padlet-b4-lint-final.log). 로그는 임시 디렉터리에만 둔다.
+- 후속 통합 시 새 마이그레이션을 배치 2/3의 `202612100001`/`202612100002` 다음에 적용해야 한다. 이 배치는 원격 적용하지 않았다. 계약·schema는 끝에 추가했고 공용 화면 연결은 최소 변경했다.
+
+### 배치 4 UI 코드 검수
+
+기존 한국어 중학생·교사용 UI를 유지한다. 별도 브라우저 시각 검수 없이 코드와 jsdom으로 검사했다. 녹음/대기/미리보기/업로드 실패/재녹음/삭제/복원/자동 저장/언마운트 경로를 확인했다. 마이크 대기 취소 후 늦게 도착한 스트림도 종료한다. 발표의 방향키가 오디오 탐색을 가로채지 않도록 수정했다.
+
+web-design 체크리스트 15항목: 통과 1·3·6·8·12·14, 미검증 5·7·9·10·11·13·15, 해당 없음 2·4(새 hero·반복 섹션 없음), 실패 없음. 통과 근거는 `voice-recorder.tsx`의 텍스트/아이콘/액션, `voice-recorder.css`의 기존 토큰·한글 줄바꿈과 `globals.css` 폰트 상속, 토큰 미변경 diff다. 미검증은 렌더링 계층·줄 길이·명암 대비·키보드 초점·감소된 모션·390px 가로 넘침·교실 인쇄/실기기 표시다. 6개 시각 평가 축의 전/후 점수는 모두 N/V. 가장 중요한 후속 확인은 iOS Safari/Android Chrome의 실제 녹음·재생·탐색이다.
+
+### 배치 4 변경 파일
+
+- `README.md`
+- `apps/free-web/public/_headers`
+- `apps/web/next.config.ts`
+- `apps/web/src/features/boards/audio-attachment.tsx`
+- `apps/web/src/features/boards/draft-compose.tsx`
+- `apps/web/src/features/boards/index.tsx`
+- `apps/web/src/features/boards/presentation.tsx`
+- `apps/web/src/features/boards/voice-recorder.css`
+- `apps/web/src/features/boards/voice-recorder.tsx`
+- `apps/worker/src/index.ts`
+- `docs/DEPLOY_FREE.md`
+- `docs/IMPLEMENTATION.md`
+- `docs/PRD.md`
+- `docs/STATUS.md`
+- `docs/UI_IMPROVEMENTS.md`
+- `packages/contracts/index.ts`
+- `packages/db/schema.ts`
+- `packages/server/boards/index.ts`
+- `packages/server/dispatch.ts`
+- `packages/server/drafts/index.ts`
+- `packages/server/media/index.ts`
+- `packages/server/media/policy.ts`
+- `packages/server/media/range.ts`
+- `packages/server/media/storage.ts`
+- `supabase/migrations/202612100003_audio_attachments.sql`
+- `tests/free/deployment-config.test.ts`
+- `tests/free/supabase-policy.test.ts`
+- `tests/media/audio-fixtures.ts`
+- `tests/media/audio.test.ts`
+- `tests/runtime/worker-smoke.mjs`
+- `tests/ui/voice-recorder.test.tsx`

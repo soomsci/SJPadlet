@@ -5,7 +5,8 @@ const config: NextConfig = {
     {key:'Referrer-Policy',value:'no-referrer'},
     {key:'X-Content-Type-Options',value:'nosniff'},
     {key:'X-Frame-Options',value:'DENY'},
-    {key:'Permissions-Policy',value:'camera=(), microphone=(), geolocation=()'}
+    {key:'Content-Security-Policy',value:"media-src 'self' blob:"},
+    {key:'Permissions-Policy',value:'camera=(), microphone=(self), geolocation=()'}
   ]}]; }
 };
 export default config;

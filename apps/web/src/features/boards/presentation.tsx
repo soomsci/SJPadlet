@@ -1,4 +1,5 @@
 'use client';
+import { AudioAttachment } from './audio-attachment';
 import { useEffect,useEffectEvent,useRef,useState } from 'react';
 import { ArrowLeft,ArrowRight,ExternalLink,Maximize,Minimize,Presentation as PresentationIcon,X } from 'lucide-react';
 import type { BoardView } from '@contracts';
@@ -27,7 +28,7 @@ export function Presentation({view,initialSectionId,onClose}:{view:BoardView;ini
    if(!dialog?.contains(event.target as Node)||event.isComposing||event.keyCode===229)return;
    if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();closeFromKeyboard();return;}
    if(event.key==='Tab'){
-    const controls=Array.from(dialog.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),select:not([disabled]),[tabindex="0"]'));
+    const controls=Array.from(dialog.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),select:not([disabled]),audio[controls],[tabindex="0"]'));
     const first=controls[0],last=controls.at(-1);
     if((event.shiftKey&&(document.activeElement===first||document.activeElement===dialog))||(!event.shiftKey&&document.activeElement===last)){
      event.preventDefault();event.stopImmediatePropagation();(event.shiftKey?last:first)?.focus();
@@ -35,7 +36,7 @@ export function Presentation({view,initialSectionId,onClose}:{view:BoardView;ini
     return;
    }
    const target=event.target as HTMLElement;
-   if(target.matches('input,textarea,select')||target.isContentEditable)return;
+   if(target.matches('input,textarea,select,audio')||target.isContentEditable)return;
    if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();event.stopImmediatePropagation();navigateFromKeyboard(event.key);}
   };
   const fullscreenChanged=()=>setFullscreen(document.fullscreenElement===dialog);
@@ -65,6 +66,7 @@ export function Presentation({view,initialSectionId,onClose}:{view:BoardView;ini
   <main className="board-presentation-stage">
    {post?<article className="board-presentation-slide" key={post.id} style={{backgroundColor:post.color}} aria-label="발표 슬라이드">
     <p className="board-presentation-author">{post.author_name}</p>{post.title&&<h2>{post.title}</h2>}{post.body&&<p className="board-presentation-body">{post.body}</p>}
+    {post.attachments.filter(file => file.mime.startsWith('audio/')).map(file => <AudioAttachment key={file.id} file={file} />)}
     {!!post.attachments.filter(file=>file.status==='ready'&&file.mime.startsWith('image/')).length&&<div className="board-presentation-images">{post.attachments.filter(file=>file.status==='ready'&&file.mime.startsWith('image/')).map(file=><img key={file.id} src={`/api/attachments/${encodeURIComponent(file.id)}/content`} alt={file.name}/>)}</div>}
     {post.link&&/^https?:\/\//.test(post.link)&&<a className="board-presentation-link" href={post.link} target="_blank" rel="noopener noreferrer"><ExternalLink size={18}/><span>{post.link}</span></a>}
    </article>:<div className="board-presentation-empty"><PresentationIcon size={48}/><h2>발표할 공개 글이 없어요</h2><p>승인 대기·반려·숨긴 글과 초안은 발표에 표시되지 않습니다.</p></div>}

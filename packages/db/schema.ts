@@ -51,4 +51,6 @@ ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS board_id TEXT;
 CREATE INDEX IF NOT EXISTS audit_events_board_idx ON audit_events(board_id,created_at) WHERE board_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS board_member_invites (board_id TEXT NOT NULL REFERENCES boards(id),email TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('editor','reader')),invited_by TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(board_id,email));
 CREATE INDEX IF NOT EXISTS board_member_invites_email_idx ON board_member_invites(email);
+-- POST-02: a post may contain at most one audio attachment, including concurrent updates.
+CREATE UNIQUE INDEX IF NOT EXISTS attachments_one_audio_per_post_idx ON attachments(post_id) WHERE post_id IS NOT NULL AND mime LIKE 'audio/%';
 `;

@@ -38,6 +38,16 @@ describe('deployment secrets and database target', () => {
 });
 
 describe('static security headers', () => {
+  it('permits local and blob audio plus same-origin microphone access in both frontends', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const headers = await readFile(new URL('../../apps/free-web/public/_headers', import.meta.url), 'utf8');
+    const next = (await import('../../apps/web/next.config')).default;
+    const nextHeaders = await next.headers!();
+    expect(headers).toContain("media-src 'self' blob:");
+    expect(headers).toContain('camera=(), microphone=(self), geolocation=()');
+    expect(nextHeaders[0].headers).toContainEqual({key:'Content-Security-Policy',value:"media-src 'self' blob:"});
+    expect(nextHeaders[0].headers).toContainEqual({key:'Permissions-Policy',value:'camera=(), microphone=(self), geolocation=()'});
+  });
   it('pins the CSP Supabase origin to the deployed project instead of any *.supabase.co', async () => {
     const { readFile } = await import('node:fs/promises');
     const headers = await readFile(new URL('../../apps/free-web/public/_headers', import.meta.url), 'utf8');

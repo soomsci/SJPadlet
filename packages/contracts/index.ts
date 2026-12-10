@@ -26,3 +26,10 @@ export const boardInput = z.object({title:z.string().trim().min(1).max(200),desc
 export const postInput=z.object({title:z.string().trim().max(200).default(''),body:z.string().max(10000).default(''),section_id:z.string().nullable().optional(),link:z.union([z.url().refine(v=>/^https?:\/\//.test(v)),z.literal('')]).optional(),color:z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#ffffff'),attachment_ids:z.array(z.string()).max(5).default([]),draft_id:z.uuid().optional(),draft_version:z.number().int().positive().optional()}).refine(v=>Boolean(v.draft_id)===(v.draft_version!==undefined),'초안과 버전을 함께 전달해주세요.');
 export const shareInput=z.object({board_id:z.string(),target_type:z.enum(['board','post','section','submission']),target_id:z.string(),scope:z.enum(['read','write']).default('write'),expires_hours:z.number().int().min(1).max(720).default(24)});
 export type ApiResult<T>={data:T;meta?:Record<string,unknown>};
+
+// POST-02: audio shares the existing attachment lifecycle and quota budget.
+export const AUDIO_MIME_TYPES = ['audio/webm', 'audio/ogg', 'audio/mp4'] as const;
+export const AUDIO_MAX_BYTES = 1024 ** 2;
+export const AUDIO_MAX_SECONDS = 90;
+export interface UploadPolicy { images_only: boolean; images_and_audio_only?: boolean; max_bytes: number; audio_mime_types?: readonly string[]; audio_max_bytes?: number; audio_max_seconds?: number; }
+export interface PostDraft { attachments?: PostView['attachments']; }

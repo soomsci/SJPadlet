@@ -12,7 +12,7 @@
 - `apps/worker`: 같은 주소의 `/api/*`만 실행하는 Cloudflare Worker. 다른 화면·JS·CSS는 정적 Assets에서 제공한다.
 - Supabase PostgreSQL: 기존 관계형 데이터와 권한·트랜잭션을 유지한다. Hyperdrive의 요청별 `pg.Client`로 연결한다. 앱 테이블은 RLS 활성화 및 anon/authenticated 권한 회수로 Data API 직접 접근을 차단한다.
 - Google 인증: 기존 Google OIDC state·nonce·PKCE 및 HttpOnly 서버 세션을 유지한다. **Supabase Auth 사용자로 옮긴 구현은 아니다.** Google Workspace `hd`·학교 이메일·교사 명단 검사를 유지하기 위한 선택이다. Supabase는 DB·Storage·Realtime을 담당한다.
-- Supabase Storage: `classroom-images` 비공개 버킷. 브라우저는 저장소 비밀키나 서명 다운로드 URL을 받지 않는다. Worker의 권한 검사 후 이미지 본문을 스트리밍한다.
+- Supabase Storage: `classroom-images` 비공개 버킷. 브라우저는 저장소 비밀키나 서명 다운로드 URL을 받지 않는다. Worker의 권한 검사 후 이미지·음성 본문을 스트리밍한다.
 - Supabase Realtime: outbox INSERT 트리거가 빈 `invalidate` 알림만 private 채널에 보낸다. Worker는 현재 게시판 접근이 있는 사람에게 해당 채널용 ES256 JWT를 60초간 발급한다. JWT에 글·이메일·초대 토큰을 넣지 않는다. 브라우저는 45초마다 권한을 재확인하고 토큰을 갱신한다.
 
 일반적인 변경·회수 알림을 받으면 즉시 권한 API를 다시 읽는다. Supabase 채널 권한은 연결 동안 캐시되므로 회수된 연결이 토큰 만료까지 최대 60초간 빈 알림을 더 받을 수 있다. 게시글·파일·새 토큰 API는 회수 직후부터 거부한다. 토큰 갱신(45초)은 권한만 재확인하고 게시판을 다시 읽지 않는다. 알림을 놓친 화면은 채널 재연결·화면 복귀·네트워크 복구 때 다시 읽는다. 기존 Node 개발 서버의 1초 SSE 재검사와 구분한다.
@@ -29,9 +29,9 @@
 |Supabase 전송량|일반 egress 월 5GB, cached egress 별도 5GB|비공개 이미지 전송량을 대시보드에서 확인|
 |Realtime|동시 200 연결, 월 200만 메시지|빈 알림과 재조회, 짧은 묶음 처리|
 
-이미지는 브라우저에서 긴 변 1280px 이하 JPEG로 다시 인코딩한다. 사진 응답은 열람한 브라우저에 최대 1일 보관(`private, max-age=86400`)해 Supabase 전송량과 Worker 요청을 줄인다. 원본은 최대 20MB·4천만 픽셀, 최종 업로드는 1MB 이하·글당 5개다. 서버와 버킷도 1MB 한도를 검사한다. 서버가 허용하는 형식은 JPG/PNG/WebP뿐이며 SVG·GIF·PDF·Office·영상은 첨부하지 않는다. 문서와 영상은 사용자가 접근 가능한 Google Drive 등의 링크로 공유한다. 링크 대상의 공유 권한은 해당 서비스에서 설정한다.
+이미지는 브라우저에서 긴 변 1280px 이하 JPEG로 다시 인코딩한다. 사진 응답은 열람한 브라우저에 최대 1일 보관(`private, max-age=86400`)해 Supabase 전송량과 Worker 요청을 줄인다. 원본은 최대 20MB·4천만 픽셀, 최종 업로드는 1MB 이하·글당 5개다. 서버와 버킷도 1MB 한도를 검사한다. 서버가 허용하는 형식은 JPG/PNG/WebP와 audio/webm·audio/ogg·audio/mp4(audio/x-m4a 정규화)이며 SVG·GIF·PDF·Office·영상은 첨부하지 않는다. 문서와 영상은 사용자가 접근 가능한 Google Drive 등의 링크로 공유한다. 링크 대상의 공유 권한은 해당 서비스에서 설정한다.
 
-무료 이미지 경로는 확장자와 파일 시그니처 검증을 하며 **백신 검사 완료를 의미하지 않는다.** 일반 문서 업로드용 ClamAV는 무료 구성에 배포하지 않는다. 이미지 응답에는 고정 MIME, nosniff, sandbox 및 no-store를 적용한다.
+무료 이미지·음성 경로는 확장자와 파일 시그니처 검증을 하며 **백신 검사 완료를 의미하지 않는다.** 일반 문서 업로드용 ClamAV는 무료 구성에 배포하지 않는다. 이미지·음성 응답에는 고정 MIME, nosniff, sandbox 및 private, max-age=86400, immutable 캐시를 적용한다. 음성은 inline과 단일 HTTP Range(206/416)를 지원한다. 녹음은 90초/1MB·글당 1개이며 총 첨부 5개와 기존 저장량 한도에 포함한다. 새 마이그레이션 `202612100003_audio_attachments.sql`은 기존 classroom-images 버킷에 음성 MIME을 추가하며 크기 한도는 변경하지 않는다. 이 배치에서는 원격 적용하지 않았고 iOS Safari/Android Chrome 실기기는 미검증이다.
 
 저장 용량 한도는 API가 트랜잭션 잠금으로 검사한다. 전송량·DB 크기·실시간 메시지·Workers CPU를 모두 앱에서 강제 제한하는 구현은 아니다. Free 플랜에서 한도를 초과하면 서비스가 제한될 수 있으며 자동 유료 전환을 전제로 하지 않는다. 두 사업자의 계정을 Free 상태로 유지한다. 매일 03:00(KST) Cron의 `runMaintenance`가 글에 연결되지 않은 첨부(14일)와 삭제된 글·휴지통 게시판의 첨부(30일)를 정리하고, `BACKUP_ENCRYPTION_KEY`가 있으면 백업한다. 업로드 중인 사진도 용량을 먼저 예약하므로 정리 전까지 취소한 첨부가 용량에 포함된다.
 
