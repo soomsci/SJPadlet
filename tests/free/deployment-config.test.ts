@@ -45,5 +45,6 @@ describe('static security headers', () => {
     const connect = headers.match(/connect-src ([^;]+)/)![1].split(/\s+/);
     const host = new URL(deployed.vars.SUPABASE_URL).host;
     expect(connect).toEqual(["'self'", `https://${host}`, `wss://${host}`]);
+    expect(headers.match(/frame-src ([^;]+)/)![1].split(/\s+/)).toEqual(['https://www.youtube-nocookie.com', 'https://docs.google.com', 'https://drive.google.com']);
   });
 });

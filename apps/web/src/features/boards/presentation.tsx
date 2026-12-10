@@ -1,8 +1,9 @@
 'use client';
 import { useEffect,useEffectEvent,useRef,useState } from 'react';
-import { ArrowLeft,ArrowRight,ExternalLink,Maximize,Minimize,Presentation as PresentationIcon,X } from 'lucide-react';
+import { ArrowLeft,ArrowRight,Maximize,Minimize,Presentation as PresentationIcon,X } from 'lucide-react';
 import type { BoardView } from '@contracts';
 import './presentation.css';
+import { PostLink } from './post-link';
 
 export function Presentation({view,initialSectionId,onClose}:{view:BoardView;initialSectionId?:string;onClose:()=>void}){
  const element=useRef<HTMLDivElement>(null);
@@ -66,7 +67,7 @@ export function Presentation({view,initialSectionId,onClose}:{view:BoardView;ini
    {post?<article className="board-presentation-slide" key={post.id} style={{backgroundColor:post.color}} aria-label="발표 슬라이드">
     <p className="board-presentation-author">{post.author_name}</p>{post.title&&<h2>{post.title}</h2>}{post.body&&<p className="board-presentation-body">{post.body}</p>}
     {!!post.attachments.filter(file=>file.status==='ready'&&file.mime.startsWith('image/')).length&&<div className="board-presentation-images">{post.attachments.filter(file=>file.status==='ready'&&file.mime.startsWith('image/')).map(file=><img key={file.id} src={`/api/attachments/${encodeURIComponent(file.id)}/content`} alt={file.name}/>)}</div>}
-    {post.link&&/^https?:\/\//.test(post.link)&&<a className="board-presentation-link" href={post.link} target="_blank" rel="noopener noreferrer"><ExternalLink size={18}/><span>{post.link}</span></a>}
+    {post.link&&<PostLink link={post.link}/>}
    </article>:<div className="board-presentation-empty"><PresentationIcon size={48}/><h2>발표할 공개 글이 없어요</h2><p>승인 대기·반려·숨긴 글과 초안은 발표에 표시되지 않습니다.</p></div>}
   </main>
   <footer className="board-presentation-navigation"><button type="button" onClick={()=>move(-1)} disabled={!post||index===0} aria-label="이전 슬라이드"><ArrowLeft size={23}/></button><p role="status" aria-live="polite">{post?index+1:0} / {posts.length}</p><button type="button" onClick={()=>move(1)} disabled={!post||index===posts.length-1} aria-label="다음 슬라이드"><ArrowRight size={23}/></button><span>← → 이동 · Home 처음 · End 마지막 · Esc 닫기</span></footer>

@@ -239,3 +239,14 @@ Supabase 보안 advisor에는 오류/경고가 없었으며, 앱 테이블의 �
 - 검증 완료: `npm run check` 성공. 전체 229개 테스트(신규 서버 8·UI 8), 타입 검사·린트·Vite 빌드·Wrangler dry-run·workerd smoke 통과. `git diff --check` 통과. [UI 코드 검토 기록](reviews/2026-11-05-admin-boards.md).
 - GitHub 반영 완료: 구현 커밋 `85fe0a9`를 원격 `feat/admin-board-management` 브랜치에 push했다. 기존 로컬 작업 브랜치 `feat/self-host`에서 커밋했으므로 입력 버전 `b94f06f`의 자체 서버 준비 변경도 이 기능 브랜치에 포함된다. `main` 병합·운영 배포는 수행하지 않았다.
 - 미검증: 실제 브라우저의 모바일/키보드·학교 계정·원격 배포. 로컬 미리보기는 `listen EPERM 127.0.0.1:5176`으로 실행이 차단됐다.
+
+## 2026-12-10 · Padlet 기능 보완 batch 1 (구현·자동 검증 완료, 실화면 미검증)
+
+- 범위: `feat/padlet-gap`의 UI/client. DB·마이그레이션·contracts·의존성은 변경하지 않으며 커밋·푸시·배포·원격 DB 작업은 하지 않는다.
+- 구현: Pointer Events의 400ms 길게 누르기 → 기존 HTML5 drop과 같은 정렬/이동 함수. 학생·자동 정렬에서는 드래그 비활성화, 기존 키보드 이동 버튼 유지. 길게 누르기 전 움직임/스크롤과 pointercancel에서 취소.
+- 구현: YouTube/Google 문서·Drive 링크의 검증된 iframe과 일반 링크 카드, 발표 모드 재사용. 정적 CSP frame-src만 추가. Next.js와 Caddy에는 기존 CSP가 없고 파일 다운로드의 별도 sandbox CSP는 유지한다.
+- 구현: 게시판별 정렬·교사 상태 필터(sessionStorage에 옵션 키만), 승인 대기 배지 유지, 내 글의 새 댓글/관찰한 승인·반려 알림(localStorage에는 게시판별 ISO 시각만).
+- 제한: BoardView에는 상태 변경 이력이 없으므로 화면을 열기 전/닫아 둔 동안의 승인·반려는 복원하지 않는다. 단순 수정 시각을 승인으로 오인하지 않도록 관찰한 상태 전환만 알린다. 일반 교사 대시보드 API에 pending_count가 없어 카드 배지는 생략한다.
+- 검증 완료: 변경 전 `npm test` 26개 파일·229개 테스트 → 최종 28개 파일·294개 테스트 통과(65개 추가: URL 파서 43개, UI 22개). 최종 `npm run check` 종료 코드 0: 웹/Worker 타입 검사·린트·테스트·Vite 빌드·Wrangler 4.149.0 dry-run·workerd smoke 모두 통과. `git diff --check` 통과.
+- 검증 환경: 임시 Node preload로 `.env*`/`.dev.vars*` 자동 읽기를 막고 Wrangler 로그를 `/private/tmp`에 기록했다. 패키지 명령은 그대로다. 초기 dry-run의 홈 디렉터리 로그 쓰기 오류는 쓰기 가능한 로그 경로로 재실행해 해소했다. 커밋·푸시·배포·원격 마이그레이션은 수행하지 않았다. [UI 코드 검토 및 미검증 항목](reviews/2026-12-10-batch1-ui.md).
+- 시각 검수: 로컬 Vite 서버 실행이 샌드박스의 `listen EPERM`으로 막혔고 권한 재요청도 `approval request failed`로 실패했다. 실제 390px/1440px 브라우저·실기기 터치 검증은 미확인이다.
