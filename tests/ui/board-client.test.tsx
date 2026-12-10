@@ -90,6 +90,14 @@ it('does not start touch dragging from interactive card controls', async () => {
   await ready(); await hold(within(card('post-0')).getByRole('textbox', { name: '댓글 내용' }));
   expect(document.querySelector('.board-touch-dragging')).toBeNull();
 });
+it('leaves native audio controls free of long-press card dragging', async () => {
+  view.posts[0].attachments = [{ id: 'voice', name: 'voice.webm', mime: 'audio/webm', bytes: 64, status: 'ready' }];
+  await ready(); pointAt(card('post-1'));
+  await hold(card('post-0').querySelector('audio')!);
+  expect(document.querySelector('.board-touch-dragging')).toBeNull();
+  fireEvent.pointerUp(document, pointer);
+  expect(requests()).toHaveLength(0);
+});
 it('cancels a hold when sorting changes or the workspace unmounts', async () => {
   await ready(); pointAt(card('post-1')); await hold(card('post-0'));
   fireEvent.change(screen.getByRole('combobox', { name: '글 정렬' }), { target: { value: 'newest' } });
@@ -123,6 +131,21 @@ it('renders YouTube, Docs, and ordinary link cards without fetching previews', a
   expect(plain.getAttribute('target')).toBe('_blank'); expect(plain.getAttribute('rel')).toBe('noopener noreferrer');
   expect(within(card('post-1')).getByRole('link').getAttribute('href')).toBe(view.posts[1].link);
   expect(vi.mocked(fetch).mock.calls.every(([path]) => String(path).startsWith('/api/'))).toBe(true);
+});
+it('keeps link embeds and audio together in the same card and presentation slide', async () => {
+  view.posts[0].link = 'https://youtu.be/Abc123_-xyz';
+  view.posts[0].attachments = [{ id: 'voice', name: 'voice.webm', mime: 'audio/webm', bytes: 64, status: 'ready' }];
+  await ready();
+  const checkMedia = (container: HTMLElement) => {
+    expect(within(container).getByTitle('YouTube 동영상').getAttribute('src')).toBe('https://www.youtube-nocookie.com/embed/Abc123_-xyz');
+    const audio = container.querySelector('audio')!;
+    expect(audio.getAttribute('src')).toBe('/api/attachments/voice/content');
+    expect(audio.controls).toBe(true); expect(audio.preload).toBe('none');
+  };
+  checkMedia(card('post-0'));
+  cleanup();
+  render(<Presentation view={view} onClose={() => undefined} />);
+  checkMedia(screen.getByRole('article', { name: '발표 슬라이드' }));
 });
 it('uses the same embed in presentation mode and excludes pending posts', () => {
   view.posts[0].link = 'https://youtube.com/embed/Abc123_-xyz'; view.posts[1].status = 'pending';

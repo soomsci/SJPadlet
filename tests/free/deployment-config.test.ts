@@ -38,6 +38,30 @@ describe('deployment secrets and database target', () => {
 });
 
 describe('static security headers', () => {
+  it('permits only the allowed link embeds, local/blob audio and same-origin microphone in both frontends', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const headers = await readFile(new URL('../../apps/free-web/public/_headers', import.meta.url), 'utf8');
+    const next = (await import('../../apps/web/next.config')).default;
+    const nextHeaders = await next.headers!();
+    expect(headers).toContain('camera=(), microphone=(self), geolocation=()');
+    expect(nextHeaders[0].headers).toContainEqual({key:'Permissions-Policy',value:'camera=(), microphone=(self), geolocation=()'});
+    const staticCsp = headers.match(/Content-Security-Policy: (.+)/)![1];
+    const nextCsp = nextHeaders[0].headers.find(header => header.key === 'Content-Security-Policy')!.value;
+    for (const csp of [staticCsp, nextCsp]) {
+      const directives = csp.split(';').map(directive => directive.trim().split(/\s+/));
+      expect(directives.filter(([name]) => name === 'frame-src')).toEqual([
+        ['frame-src', 'https://www.youtube-nocookie.com', 'https://docs.google.com', 'https://drive.google.com'],
+      ]);
+      expect(directives.filter(([name]) => name === 'media-src')).toEqual([['media-src', "'self'", 'blob:']]);
+    }
+  });
+  it('keeps self-host proxy headers transparent to the frontend and attachment sandbox policies', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const caddy = (await readFile(new URL('../../deploy/selfhost/Caddyfile', import.meta.url), 'utf8'))
+      .split('\n').filter(line => !line.trim().startsWith('#')).join('\n');
+    expect(caddy).toContain('reverse_proxy app:3000');
+    expect(caddy).not.toMatch(/Content-Security-Policy|Permissions-Policy/i);
+  });
   it('pins the CSP Supabase origin to the deployed project instead of any *.supabase.co', async () => {
     const { readFile } = await import('node:fs/promises');
     const headers = await readFile(new URL('../../apps/free-web/public/_headers', import.meta.url), 'utf8');
@@ -45,6 +69,5 @@ describe('static security headers', () => {
     const connect = headers.match(/connect-src ([^;]+)/)![1].split(/\s+/);
     const host = new URL(deployed.vars.SUPABASE_URL).host;
     expect(connect).toEqual(["'self'", `https://${host}`, `wss://${host}`]);
-    expect(headers.match(/frame-src ([^;]+)/)![1].split(/\s+/)).toEqual(['https://www.youtube-nocookie.com', 'https://docs.google.com', 'https://drive.google.com']);
   });
 });

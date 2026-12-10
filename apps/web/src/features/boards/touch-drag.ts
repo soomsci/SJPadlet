@@ -18,7 +18,7 @@ export function useTouchDrag(enabled: boolean, onStart: (drag: BoardDrag) => voi
   }, []);
   return (event: ReactPointerEvent<HTMLElement>, drag: BoardDrag) => {
     if (!enabled || !['touch', 'pen'].includes(event.pointerType) || event.isPrimary === false || event.button !== 0) return;
-    const interactive = (event.target as Element).closest('a,button,input,textarea,select,summary,iframe,[contenteditable="true"]');
+    const interactive = (event.target as Element).closest('a,button,input,textarea,select,summary,iframe,audio[controls],[contenteditable="true"]');
     if (interactive && !interactive.classList.contains('boards-section-rename')) return;
     cancel.current?.();
     const element = event.currentTarget, pointerId = event.pointerId, x = event.clientX, y = event.clientY;

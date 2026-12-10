@@ -18,6 +18,8 @@ beforeAll(async () => {
     ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;
   `);
   await db.exec(await readFile(new URL('../../supabase/migrations/202610120001_free_hosting.sql', import.meta.url), 'utf8'));
+  await db.exec(await readFile(new URL('../../supabase/migrations/202610120002_classroom_followups.sql', import.meta.url), 'utf8'));
+  await db.exec(await readFile(new URL('../../supabase/migrations/202612100003_audio_attachments.sql', import.meta.url), 'utf8'));
 });
 afterAll(async () => { await db.close(); });
 async function asClient(role: 'anon' | 'authenticated', fn: () => Promise<void>) {
@@ -33,9 +35,15 @@ describe('Supabase client access isolation', () => {
       }
     });
   });
-  it('creates a private image-only bucket with a server-enforced maximum', async () => {
-    expect((await db.query<{public:boolean;file_size_limit:number;allowed_mime_types:string[]}>('SELECT * FROM storage.buckets')).rows[0]).toMatchObject({public:false,file_size_limit:1048576,allowed_mime_types:['image/jpeg','image/png','image/webp']});
+  it('adds audio to the private image bucket without changing either bucket limit', async () => {
+    expect((await db.query<{public:boolean;file_size_limit:number;allowed_mime_types:string[]}>("SELECT * FROM storage.buckets WHERE id='classroom-images'")).rows[0]).toMatchObject({public:false,file_size_limit:1048576,allowed_mime_types:['image/jpeg','image/png','image/webp','audio/webm','audio/ogg','audio/mp4']});
+    expect((await db.query("SELECT public,file_size_limit FROM storage.buckets WHERE id='school-backups'")).rows[0]).toMatchObject({public:false,file_size_limit:12582912});
     expect((await db.query("SELECT * FROM pg_policies WHERE schemaname='storage' AND tablename='objects'")).rows).toHaveLength(0);
+  });
+  it('mirrors the one-audio-per-post constraint and is safe to reapply', async () => {
+    const migration = await readFile(new URL('../../supabase/migrations/202612100003_audio_attachments.sql', import.meta.url), 'utf8');
+    await db.exec(migration);
+    expect((await db.query("SELECT indexdef FROM pg_indexes WHERE indexname='attachments_one_audio_per_post_idx'")).rows).toEqual([expect.objectContaining({indexdef:expect.stringContaining('UNIQUE INDEX')})]);
   });
   it('publishes only empty invalidation messages and restricts subscriptions to the signed topic', async () => {
     await db.query("INSERT INTO outbox_events(board_id,event_type,created_at) VALUES('board-a','changed','2026-10-12')");

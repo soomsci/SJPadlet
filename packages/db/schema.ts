@@ -53,4 +53,6 @@ CREATE TABLE IF NOT EXISTS board_member_invites (board_id TEXT NOT NULL REFERENC
 CREATE INDEX IF NOT EXISTS board_member_invites_email_idx ON board_member_invites(email);
 ALTER TABLE share_links DROP CONSTRAINT IF EXISTS share_links_target_type_check;
 ALTER TABLE share_links ADD CONSTRAINT share_links_target_type_check CHECK(target_type IN ('board','post','section','submission','group'));
+-- POST-02: a post may contain at most one audio attachment, including concurrent updates.
+CREATE UNIQUE INDEX IF NOT EXISTS attachments_one_audio_per_post_idx ON attachments(post_id) WHERE post_id IS NOT NULL AND mime LIKE 'audio/%';
 `;

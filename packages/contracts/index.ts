@@ -29,3 +29,10 @@ export type ApiResult<T>={data:T;meta?:Record<string,unknown>};
 export type ShareTargetType = 'board'|'post'|'section'|'submission'|'group';
 /** Only group grants remain; sections/posts are already filtered by the server. */
 export interface BoardView { group_only?: boolean; }
+
+// POST-02: audio shares the existing attachment lifecycle and quota budget.
+export const AUDIO_MIME_TYPES = ['audio/webm', 'audio/ogg', 'audio/mp4'] as const;
+export const AUDIO_MAX_BYTES = 1024 ** 2;
+export const AUDIO_MAX_SECONDS = 90;
+export interface UploadPolicy { images_only: boolean; images_and_audio_only?: boolean; max_bytes: number; audio_mime_types?: readonly string[]; audio_max_bytes?: number; audio_max_seconds?: number; }
+export interface PostDraft { attachments?: PostView['attachments']; }

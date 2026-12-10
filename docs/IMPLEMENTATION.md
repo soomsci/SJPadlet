@@ -6,7 +6,7 @@
 
 TypeScript 단일 저장소에 Vite 정적 웹·Cloudflare Worker API, Supabase PostgreSQL·비공개 Storage·Realtime을 둔다. 기존 React 화면과 공통 서버 권한 코드를 재사용한다. 관계형 데이터와 트랜잭션으로 게시판 소유권·공동 교사·학생 참여·공유 범위를 유지한다. Hyperdrive는 캐시를 끈 연결 풀로 사용하고 Worker 요청마다 새 pg.Client를 만든다. 환경값·DB는 AsyncLocalStorage 요청 컨텍스트에 한정한다. DB DDL은 배포 전 버전 마이그레이션으로 적용한다.
 
-Supabase 브라우저 키로 앱 테이블·파일을 직접 읽지 못하게 한다. 파일은 Worker의 최신 권한 검사 후 스트리밍한다. 무료 구성은 1MB 이하 래스터 이미지와 링크 공유로 시작하며 일반 문서용 ClamAV를 실행하지 않는다. Supabase Realtime private 채널에는 빈 변경 알림만 전달한다. 서버가 게시판 접근을 확인한 후 ES256의 60초 JWT를 발급하며 클라이언트는 45초마다 재확인한다. 게시글·댓글·작성자 정보는 알림으로 보내지 않는다. P2 그림 공동 편집은 별도 프로토콜로 설계한다.
+Supabase 브라우저 키로 앱 테이블·파일을 직접 읽지 못하게 한다. 파일은 Worker의 최신 권한 검사 후 스트리밍한다. 무료 구성은 1MB 이하 래스터 이미지·음성(WebM/Ogg/MP4, 녹음 최대 90초)과 링크 공유를 제공하며 일반 문서용 ClamAV를 실행하지 않는다. Supabase Realtime private 채널에는 빈 변경 알림만 전달한다. 서버가 게시판 접근을 확인한 후 ES256의 60초 JWT를 발급하며 클라이언트는 45초마다 재확인한다. 게시글·댓글·작성자 정보는 알림으로 보내지 않는다. P2 그림 공동 편집은 별도 프로토콜로 설계한다.
 
 기존 Next.js/PGlite와 Node SSE는 오프라인 개발 및 별도 컨테이너 실행 경로로 유지한다. 해당 모드는 무료 운영 아키텍처와 구분하며 일반 문서 파일은 영속 저장소와 백신 검사가 필요하다. 기존 상세 설계 중 확장 목표와 실제 무료 배포의 차이는 DEPLOY_FREE.md와 STATUS.md가 우선한다.
 
@@ -139,3 +139,12 @@ PR 필수 검사는 타입 검사·린트·관련 단위 및 API 테스트·빌�
 - `POST /api/admin/transfer`는 `{board_id,owner_id,version}`을 필수로 받는다. 게시판과 대상 교사 잠금 후 최신 버전·활성 교사 여부·휴지통 여부를 확인한다. 새 소유자의 중복 공동 교사 행 제거, `board.transfer` 감사 기록과 `permissions` outbox를 같은 트랜잭션에 반영한다.
 - 학교 관리의 수동 게시판 ID 입력 폼을 전체 게시판 선택 관리 창으로 대체한다. 휴지통 이동·소유권 이전은 대상과 결과를 확인한 뒤 적용하며 중복 제출을 막는다. 충돌 시 관리 창에 오류와 최신 목록 조회를 제공한다.
 - DB 스키마·의존성 변경 없음. Cloudflare/Node 공통 서버 구현을 사용한다.
+
+## 11. 음성 첨부 (POST-02, 2026-12-10 배치 4)
+
+- 초안/게시 작성의 MediaRecorder는 WebM/Opus 24kbps 우선, Safari용 audio/mp4 대체 형식으로 최대 90초 녹음한다. 미리 듣기·다시 녹음·삭제 후 기존 multipart 업로드와 게시 멱등 키를 사용한다.
+- 서버는 음성에 1MB를 적용하고 확장자·MIME·EBML/Ogg/ftyp 시그니처를 검사한다. audio/x-m4a는 audio/mp4로 정규화한다. 이는 컨테이너 헤더 검사이며 전체 코덱 디코딩이나 서버 측 재생 시간 측정은 아니다. 동영상 MIME·일반 파일은 Worker에서 계속 거부한다.
+- 음성은 이미지와 같은 quarantined 예약 → Storage 저장 → ready, 게시판 100MB·교사 200MB·학교 800MB 예산 및 읽기 권한을 사용한다. 글/초안당 음성 1개와 총 첨부 5개를 검사하고 게시글당 1개는 DB 부분 고유 인덱스로도 강제한다. Node 자체 호스팅은 ClamAV 검사를 유지한다.
+- 파일 프록시에서 권한 확인 후 단일 HTTP Range(206/416)를 처리하며 Supabase 응답 스트림 또는 로컬 파일 범위를 전달한다. 음성은 inline, 이미지와 동일한 private 1일 캐시를 사용한다.
+- 새 마이그레이션 202612100003은 classroom-images 버킷의 오디오 MIME 허용 목록 및 부분 고유 인덱스를 추가한다. 기존 마이그레이션·버킷 크기·브라우저 직접 접근 권한은 변경하지 않는다.
+- 카드·상세·발표는 audio controls/preload=none을 사용한다. 같은 출처의 마이크 및 self/blob 미디어 CSP만 허용한다. 영상 녹화는 미구현, iOS Safari/Android Chrome 실기기 및 원격 Storage 적용은 미검증이다.

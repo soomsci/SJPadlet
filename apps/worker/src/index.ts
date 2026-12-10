@@ -9,7 +9,7 @@ import { withRequestContext } from '../../../packages/server/common/runtime';
 async function withContext<T>(env: Env, ctx: ExecutionContext, fn: () => Promise<T>): Promise<T> {
   const values: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(env)) if (typeof value === 'string') values[key] = value;
-  // Production remains image-only, independent of dashboard variable edits.
+  // Production remains restricted to 1MB images and audio, independent of dashboard variable edits.
   values.FREE_TIER_MODE = 'true';
   values.MEDIA_BACKEND = 'supabase';
   values.NODE_ENV = 'production';
