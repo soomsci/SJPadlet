@@ -37,7 +37,7 @@ Google ID 토큰의 서명·issuer·audience·만료·nonce를 서버에서 검�
 |sessions|hashedToken, principalId, expiresAt, revokedAt|
 |boards|schoolId, ownerId, title, format, lifecycle, participationMode, moderation, version|
 |board_members|boardId, principalId, role(owner/editor/reader); 소유 교사 정확히 한 명|
-|sections|boardId, title, rank; P0는 별도 접근 경계 아님|
+|sections|boardId, title, rank; section 공유는 전체 읽기, group 공유는 해당 섹션 읽기·쓰기|
 |share_links|tokenHash, targetType, targetId, scope, version, expiresAt, revokedAt, codeHash|
 |participations|principalId, boardId, shareLinkId, shareVersion, groupId?, expiresAt, blockedAt|
 |posts|boardId, sectionId?, authorId, title, body, status, rank, version|
@@ -48,7 +48,7 @@ Google ID 토큰의 서명·issuer·audience·만료·nonce를 서버에서 검�
 |outbox_events|eventId, resourceId, eventType, version, createdAt, deliveredAt|
 |jobs|type, scope, state, idempotencyKey, resultKey?, expiresAt|
 
-P1 그룹·투표, P2 카드·오브젝트, P3 게임·응답은 별도 마이그레이션으로 추가한다. 초기부터 모든 후속 기능의 스키마를 확정하지 않는다. 학생 응답 DTO에서 authorId·email·내부 차단 정보는 제거하고 게시판별 가명 식별자를 사용한다.
+P1 모둠 공유는 `group` target_type과 section target_id로 구현하고 `202612100002_group_shares.sql`로 허용한다. 게시판/글/첨부/초안은 공통 정책에서 격리하고, 교사 전체 보기와 다른 공유의 합집합을 유지한다. 투표, P2 카드·오브젝트, P3 게임·응답은 별도 마이그레이션으로 추가한다. 초기부터 모든 후속 기능의 스키마를 확정하지 않는다. 학생 응답 DTO에서 authorId·email·내부 차단 정보는 제거하고 게시판별 가명 식별자를 사용한다.
 
 ## 4. API 계약 초안
 

@@ -6,7 +6,7 @@ import { requirePrincipal } from '@server/auth';
 import { consumeDraft } from '@server/drafts';
 import { handleSectionChanges } from './sections';
 import { handleMembers } from './members';
-import { boardAccess, canReadPost, canWritePost, requireTeacher } from '@server/policy';
+import { boardAccess, canReadPost, canWritePost, canCreatePost, canReadSection, groupOnly, requireTeacher } from '@server/policy';
 
 type Access = Awaited<ReturnType<typeof boardAccess>>;
 const versionInput = z.object({ version: z.number().int().positive() });
@@ -70,7 +70,7 @@ function hasContent(post: { title: string; body: string; link?: string | null },
 }
 function canCreate(access: Access, sectionId: string | null | undefined) {
   writable(access);
-  if (!access.can_manage && !access.shares.some(s => s.scope === 'write' && (s.target_type === 'board' || s.target_type === 'submission' || (s.target_type === 'section' && s.target_id === sectionId)))) {
+  if (!canCreatePost(access, sectionId)) {
     fail(403, 'FORBIDDEN', '이 공유 링크는 새 글을 작성할 수 있는 범위가 아닙니다.');
   }
 }
@@ -92,7 +92,7 @@ async function attach(tx: Database, p: Principal, boardId: string, postId: strin
 }
 
 async function view(db: Database, p: Principal, access: Access): Promise<BoardView> {
-  const sections = await db.all<Section>('SELECT * FROM sections WHERE board_id=$1 AND deleted_at IS NULL ORDER BY rank,id', [access.board.id]);
+  const sections = (await db.all<Section>('SELECT * FROM sections WHERE board_id=$1 AND deleted_at IS NULL ORDER BY rank,id', [access.board.id])).filter(section => canReadSection(access, section.id));
   const records = (await db.all<Post & { display_name: string }>('SELECT posts.*,principals.display_name FROM posts JOIN principals ON principals.id=posts.author_id WHERE posts.board_id=$1 AND posts.status<>\'deleted\' ORDER BY rank,created_at,id', [access.board.id])).filter(post => canReadPost(access, p, post));
   const visibleIds = records.map(post => post.id);
   type CommentRow = { id: string; post_id: string; body: string; author_id: string; display_name: string; created_at: string };
@@ -109,7 +109,7 @@ async function view(db: Database, p: Principal, access: Access): Promise<BoardVi
       comments: comments.filter(comment => comment.post_id === post.id).map(({ author_id: commentAuthor, display_name: commentName, post_id: _postId, ...comment }) => ({ ...comment, author_name: name(commentName, commentAuthor === p.id), is_mine: commentAuthor === p.id })) };
   });
   const deleted_sections = access.can_manage ? await db.all<Section>('SELECT * FROM sections WHERE board_id=$1 AND deleted_at IS NOT NULL ORDER BY deleted_at DESC',[access.board.id]) : undefined;
-  return { board: access.board, sections, ...(deleted_sections ? {deleted_sections} : {}), posts, can_manage: access.can_manage, can_write: access.can_write, submission_only: access.submission_only, principal: { id: p.id, role: p.role, display_name: p.display_name } };
+  return { board: access.board, sections, ...(deleted_sections ? {deleted_sections} : {}), posts, can_manage: access.can_manage, can_write: access.can_write, submission_only: access.submission_only, group_only: groupOnly(access), principal: { id: p.id, role: p.role, display_name: p.display_name } };
 }
 /** Plain read: no board lock, so concurrent classroom refetches do not queue behind each other or behind writes. */
 export async function getBoardView(principal: Principal, boardId: string): Promise<BoardView> {
@@ -262,8 +262,8 @@ export async function handleBoards(req: Request, segments: string[]): Promise<Re
         if (patch.rank !== undefined && !access.can_manage) fail(403, 'FORBIDDEN', '정렬은 교사만 변경할 수 있습니다.');
         const data = { ...post, ...patch };
         if (!data.title.trim() && !data.body.trim() && !data.link) hasContent(data, patch.attachment_ids?.length ?? Number((await tx.one<{ n: string }>('SELECT count(*) AS n FROM attachments WHERE post_id=$1', [post.id]))?.n ?? 0));
+        if (data.section_id !== post.section_id && !canCreatePost(access, data.section_id)) fail(403, 'FORBIDDEN', '이 섹션으로 이동할 수 없습니다.');
         await section(tx, original.board_id, data.section_id);
-        if (!access.can_manage && data.section_id !== post.section_id && !access.shares.some(s => s.scope === 'write' && (s.target_type === 'board' || s.target_type === 'submission' || (s.target_type === 'section' && s.target_id === data.section_id)))) fail(403, 'FORBIDDEN', '이 섹션으로 이동할 수 없습니다.');
         await tx.run('UPDATE posts SET title=$2,body=$3,section_id=$4,link=$5,color=$6,status=$7,version=version+1,updated_at=$8,rank=$9 WHERE id=$1', [resourceId, data.title, data.body, data.section_id, data.link || null, data.color, access.board.moderation && !access.can_manage ? 'pending' : post.status, now(), data.rank]);
         if (patch.attachment_ids !== undefined) await attach(tx, p, original.board_id, resourceId, patch.attachment_ids);
         await touch(tx, original.board_id, 'post');

@@ -3,7 +3,7 @@ import type { Attachment, Post, PostDraft, Principal } from '@contracts';
 import { getDb, now, type Database } from '@db';
 import { requirePrincipal } from '@server/auth';
 import { fail, input, json } from '@server/common/http';
-import { boardAccess, canReadPost, canWritePost, type BoardAccess } from '@server/policy';
+import { boardAccess, canReadPost, canWritePost, canAccessDraft, type BoardAccess } from '@server/policy';
 
 export const draftRetentionDays = 14;
 const versionSchema = z.object({ version: z.number().int().nonnegative() });
@@ -23,14 +23,13 @@ async function lockAccess(tx: Database, principal: Principal, boardId: string, w
   const access = await boardAccess(tx, principal, boardId); if (writing) writable(access); return access;
 }
 async function allowed(tx: Database, p: Principal, access: BoardAccess, data: Pick<PostDraft, 'edit_post_id' | 'section_id'>, writing = true): Promise<boolean> {
-  if (!writing) return access.can_manage || !access.shares.length || access.shares.some(s => s.target_type !== 'post' || s.target_id === data.edit_post_id);
-  if (data.section_id && !await tx.one('SELECT id FROM sections WHERE id=$1 AND board_id=$2 AND deleted_at IS NULL', [data.section_id, access.board.id])) return false;
+  if (!canAccessDraft(access, data, writing)) return false;
+  if (writing && data.section_id && !await tx.one('SELECT id FROM sections WHERE id=$1 AND board_id=$2 AND deleted_at IS NULL', [data.section_id, access.board.id])) return false;
   if (data.edit_post_id) {
     const post = await tx.one<Post>('SELECT * FROM posts WHERE id=$1', [data.edit_post_id]);
     if (!post || !canReadPost(access, p, post) || (writing && !canWritePost(access, p, post)) || (!access.can_manage && post.author_id !== p.id)) return false;
   }
-  if (access.can_manage) return true;
-  return access.shares.some(s => s.scope === 'write' && (s.target_type === 'board' || s.target_type === 'submission' || (s.target_type === 'section' && s.target_id === data.section_id) || (data.edit_post_id && s.target_type === 'post' && s.target_id === data.edit_post_id)));
+  return true;
 }
 async function attachments(tx: Database, p: Principal, boardId: string, data: Pick<PostDraft, 'attachment_ids' | 'edit_post_id'>) {
   if (new Set(data.attachment_ids).size !== data.attachment_ids.length) fail(400, 'UPLOAD_REJECTED', '첨부 파일이 중복되었습니다.');

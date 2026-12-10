@@ -43,7 +43,7 @@ async function validateTarget(db:Database,target:Pick<Share,'target_type'|'targe
 function destination(share:Share){
  const base='/boards/'+encodeURIComponent(share.board_id);
  if(share.target_type==='post')return base+'?post='+encodeURIComponent(share.target_id);
- if(share.target_type==='section')return base+'?section='+encodeURIComponent(share.target_id);
+ if(share.target_type==='section'||share.target_type==='group')return base+'?section='+encodeURIComponent(share.target_id);
  return share.target_type==='submission'?base+'?submission=1':base;
 }
 export async function handleShares(req:Request,segments:string[]):Promise<Response|null>{
