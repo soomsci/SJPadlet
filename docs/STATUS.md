@@ -239,3 +239,13 @@ Supabase 보안 advisor에는 오류/경고가 없었으며, 앱 테이블의 �
 - 검증 완료: `npm run check` 성공. 전체 229개 테스트(신규 서버 8·UI 8), 타입 검사·린트·Vite 빌드·Wrangler dry-run·workerd smoke 통과. `git diff --check` 통과. [UI 코드 검토 기록](reviews/2026-11-05-admin-boards.md).
 - GitHub 반영 완료: 구현 커밋 `85fe0a9`를 원격 `feat/admin-board-management` 브랜치에 push했다. 기존 로컬 작업 브랜치 `feat/self-host`에서 커밋했으므로 입력 버전 `b94f06f`의 자체 서버 준비 변경도 이 기능 브랜치에 포함된다. `main` 병합·운영 배포는 수행하지 않았다.
 - 미검증: 실제 브라우저의 모바일/키보드·학교 계정·원격 배포. 로컬 미리보기는 `listen EPERM 127.0.0.1:5176`으로 실행이 차단됐다.
+
+## 2026-12-10 배치 2 — 구현 및 로컬 검사 완료
+
+- 브랜치 `feat/padlet-gap-b2`, 입력 기준 `18a065f`, 커밋 없이 작업 파일로 반영. 다른 배치의 워크트리에는 접근하지 않았다.
+- 구현: 타임라인·표, 반응 4종과 비공개 점수, 표현 필터, 내장 템플릿 7개, CSV/백업 점수 보존. 새 마이그레이션 `202612100001_padlet_gap.sql`과 schema.ts 말미 DDL 반영.
+- 검증: 변경 전 229개 통과. 1차 전체 `npm run check`에서 305개 테스트 및 타입·린트·빌드·Worker dry-run/smoke 통과. 이후 반응 version 필수화·점수 백업/일괄 조회 검증을 보강했다.
+- 제한: 실제 브라우저 390px/1440px 검수는 로컬 서버 `listen EPERM` 및 권한 요청 `approval request failed`로 실행하지 못했다. jsdom UI 동작과 CSS 검토는 수행한다. 원격 DB·배포·커밋·push는 요청에 따라 수행하지 않는다.
+- 추가 검증: version 없는 반응 요청 거부, 점수 일괄 조회 1회/다른 작성자 점수 쿼리 0회, 이전/신규 백업 복원, 표 상세→수정 시 중복 대화상자 제거. 관련 142개 테스트 통과. 최종 전체 검사 결과는 아래에 기록한다.
+- **최종 검증 완료**: 29개 테스트 파일 / **308개 테스트 통과**(기준선 229개 → +79개: 서버 27·필터 단위 38·UI 13·RLS 1). `npm run check` 전체 성공: 루트/Worker 타입 검사, 린트, Vitest, Vite 빌드, Wrangler 4.149.0 dry-run, workerd smoke. 별점 같은 값 유지·투표 같은 값 취소와 모드별 CSV 요약 검증 포함. 포트 충돌은 없었다. `git diff --check` 통과.
+- 변경 파일·통합 계약·UI code-only 검수는 [배치 2 인수인계](reviews/2026-12-10-padlet-gap-b2.md)에 정리했다. 요청한 코드 기능의 미구현 항목은 없으며 실제 브라우저 검수와 다른 배치 병합 후 검증은 남아 있다.

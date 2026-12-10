@@ -139,3 +139,14 @@ PR 필수 검사는 타입 검사·린트·관련 단위 및 API 테스트·빌�
 - `POST /api/admin/transfer`는 `{board_id,owner_id,version}`을 필수로 받는다. 게시판과 대상 교사 잠금 후 최신 버전·활성 교사 여부·휴지통 여부를 확인한다. 새 소유자의 중복 공동 교사 행 제거, `board.transfer` 감사 기록과 `permissions` outbox를 같은 트랜잭션에 반영한다.
 - 학교 관리의 수동 게시판 ID 입력 폼을 전체 게시판 선택 관리 창으로 대체한다. 휴지통 이동·소유권 이전은 대상과 결과를 확인한 뒤 적용하며 중복 제출을 막는다. 충돌 시 관리 창에 오류와 최신 목록 조회를 제공한다.
 - DB 스키마·의존성 변경 없음. Cloudflare/Node 공통 서버 구현을 사용한다.
+
+## 2026-12-10 배치 2 계약
+
+- `202612100001_padlet_gap.sql` 하나를 추가한다. `schema.ts` 끝에 동일 DDL을 추가하며 기존 마이그레이션은 수정하지 않는다. format CHECK 재정의, `boards.reaction_mode/word_filter`, `reactions.value`, `posts.filter_reason`, `post_grades`를 포함한다. 새 테이블 RLS 및 브라우저 역할 REVOKE는 마이그레이션/보안 템플릿 양쪽에 적용한다.
+- `PostView.reactions={mode,count,mine,up?,down?,average?}`. 기존 `likes/liked`는 현재 모드의 집계/값 1 선택 여부를 호환용으로 유지한다. grade 모드에서는 해당 작성자와 관리자에게만 `grade:number|null`을 추가한다. `filter_reason`은 관리자만, `filtered`는 작성자만 받는다. 글 생성 응답과 수정 응답에는 작성 결과 안내용 `filtered`를 제공한다.
+- `PUT posts/:id/reaction`: `{version,value?}` 또는 호환 입력 `{version,liked}`. like는 값 1 토글, vote는 ±1 토글, star는 1~5 설정(같은 값 재입력은 유지). vote/star의 값 생략은 삭제다. 모든 요청에 글 version이 필요하고 재시도는 `Idempotency-Key`로 중복 변경을 막는다. 같은 키의 다른 입력은 409다.
+- `PUT/DELETE posts/:id/grade`: 관리 교사만 `{version,value:0..100}` / `{version}`. board `FOR UPDATE` 이후 접근 권한 재계산, 글 잠금·version 비교, 변경·version 증가·emit·audit를 같은 트랜잭션에서 수행한다. 값·필터 원문은 감사 기록과 실시간 알림에 넣지 않는다.
+- 점수는 조회 가능한 글 중 관리자/작성자 대상 ID만 한 쿼리로 가져온다. 모든 글 조회·실시간 재조회·CSV는 공통 BoardView 필터를 사용한다. CSV는 조회 직전에도 `can_manage`를 확인하고 점수·모드별 요약 열을 제공한다. 발표는 점수·필터 사유를 렌더링하지 않는다. 활동 API는 관리자 전용이다.
+- 필터는 로컬 코드 단어 목록, NFKC/대소문자·공백·문장부호·기호·제로폭·반복 문자 정규화 및 안전 합성어 예외를 사용한다. 판정은 문맥 분석이 아니므로 교사가 승인/설정으로 조정한다. 필터 사유는 개별/일괄 공개 승인 때만 지운다.
+- 학교 암호화 백업과 Node 백업 모두 새 점수 테이블을 포함한다. 이전 학교 백업의 점수 테이블 누락은 빈 데이터로 처리하며 기존 점수를 지우지 않는다.
+- UI는 새 컴포넌트(`format-posts`, `reaction-controls`, `post-actions`, `template-picker`, `interaction-settings`)와 별도 CSS로 분리한다. `index.tsx`는 연결·형식 옵션·저장 결과 안내만 확장한다.

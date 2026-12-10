@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, Camera, FileText, Minimize2, Paperclip, ShieldCheck, X } from 'lucide-react';
-import type { Attachment, BoardView, PostDraft, PostView } from '@contracts';
+import type { Attachment, BoardView, PostCreateResult, PostDraft, PostView } from '@contracts';
 import { api, ApiRequestError, Notice, Spinner } from '@ui';
 import { compressClassroomImage } from '@features/uploads';
 import { Dialog } from './dialog';
@@ -119,7 +119,7 @@ export function DraftCompose({ view, post, sectionId, draftId, onClose, onSaved,
       const data = { ...(retry?.payload ?? { ...latest.current, ...(target ? { version: latest.current.edit_post_version ?? target.version } : {}) }), ...saved };
       if (!target) attemptedPost.current = { serialized, payload: data };
       if (target) onSaved(await api<BoardView>(`/api/posts/${target.id}`, { method: 'PATCH', body: JSON.stringify(data) }));
-      else { const result = await api<{ view: BoardView }>(`/api/boards/${view.board.id}/posts`, { method: 'POST', headers: { 'Idempotency-Key': requestKey }, body: JSON.stringify(data) }); onSaved(result.view); }
+      else { const result = await api<PostCreateResult>(`/api/boards/${view.board.id}/posts`, { method: 'POST', headers: { 'Idempotency-Key': requestKey }, body: JSON.stringify(data) }); onSaved({...result.view, filtered:result.filtered}); }
       persisted.current = JSON.stringify(latest.current); onClose();
     } catch (error) {
       if (error instanceof ApiRequestError && error.status < 500) attemptedPost.current = null;

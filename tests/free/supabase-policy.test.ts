@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 const db = new PGlite();
 beforeAll(async () => {
   // Provider-owned schemas/functions are stubbed, while PostgreSQL runs the
@@ -17,7 +17,10 @@ beforeAll(async () => {
     GRANT USAGE ON SCHEMA auth TO authenticated;
     ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;
   `);
-  await db.exec(await readFile(new URL('../../supabase/migrations/202610120001_free_hosting.sql', import.meta.url), 'utf8'));
+  const folder = new URL('../../supabase/migrations/', import.meta.url);
+  for (const file of (await readdir(folder)).filter(name => name.endsWith('.sql')).sort()) await db.exec(await readFile(new URL(file, folder), 'utf8'));
+  // New version is also safe on an already upgraded database. The production runner applies by checksum once.
+  await db.exec(await readFile(new URL('202612100001_padlet_gap.sql', folder), 'utf8'));
 });
 afterAll(async () => { await db.close(); });
 async function asClient(role: 'anon' | 'authenticated', fn: () => Promise<void>) {
@@ -27,11 +30,15 @@ async function asClient(role: 'anon' | 'authenticated', fn: () => Promise<void>)
 describe('Supabase client access isolation', () => {
   it('does not allow direct application table reads or writes with browser roles', async () => {
     for (const role of ['anon','authenticated'] as const) await asClient(role, async () => {
-      for (const table of ['principals','sessions','share_links','posts','attachments','outbox_events']) {
+      for (const table of ['principals','sessions','share_links','posts','attachments','outbox_events','post_grades']) {
         await expect(db.query('SELECT * FROM public.' + table)).rejects.toThrow(/permission denied/);
         await expect(db.query('DELETE FROM public.' + table)).rejects.toThrow(/permission denied/);
       }
     });
+  });
+  it('enables grade RLS and keeps the security template in sync', async () => {
+    expect((await db.query<{relrowsecurity:boolean}>("SELECT relrowsecurity FROM pg_class WHERE relname='post_grades'")).rows[0].relrowsecurity).toBe(true);
+    expect(await readFile(new URL('../../supabase/security.sql',import.meta.url),'utf8')).toContain("'post_grades'");
   });
   it('creates a private image-only bucket with a server-enforced maximum', async () => {
     expect((await db.query<{public:boolean;file_size_limit:number;allowed_mime_types:string[]}>('SELECT * FROM storage.buckets')).rows[0]).toMatchObject({public:false,file_size_limit:1048576,allowed_mime_types:['image/jpeg','image/png','image/webp']});

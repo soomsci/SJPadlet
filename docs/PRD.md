@@ -174,3 +174,10 @@ P0 공동 교사는 소유 교사가 지정하는 고정 편집자 역할만 지
 - [파일·녹화 기능](https://padlet.help/l/en/article/jrf2vpy0kg-upload-limitations-for-different-plan-types), [투표](https://padlet.help/l/en/article/mr47f873qd-aptaujas), [영상·자막](https://padlet.help/l/en/article/drmkz03rmn-post-videos-on-a-padlet).
 - [Arcade 결과·내보내기](https://padlet.help/l/en/article/81sd2xeote-untitled-article-bvi): 게임·결과 분석 기능군.
 - [AI 음성](https://padlet.help/l/en/article/b5bkh864ud-kaj-je-govori-zame): 텍스트 기반 음성 생성.
+
+## 2026-12-10 배치 2 추가 범위
+
+- LAYOUT-02: 타임라인(섹션 순서→글 순서, 한 줄 가로 스크롤), 표(제목·본문 80자·섹션·작성자·시각·반응·댓글 수·작업) 추가. 형식 전환 시 내용 보존.
+- INTERACT-02: 좋아요, 찬성/반대, 별점, 교사 점수. 기존 반응 행은 모드 전환에도 보존하고 현재 모드의 유효 값만 집계한다. 점수는 관리 교사와 작성자만 조회한다.
+- MOD-01: 기본 활성 표현 필터. 학생·익명 글의 제목/내용/링크에 해당 표현이 있으면 승인 대기로 저장한다. 댓글은 거부하며 교사와 초안은 제외한다. 필터 사유는 관리 교사만, 작성 결과 안내는 작성자에게 제공한다.
+- ORG-01: 빈 게시판·토론·모둠 활동·출석/기분·질문·KWL·수업 성찰 템플릿. 템플릿의 기본값보다 명시한 입력을 우선한다. 모둠 템플릿 자체는 접근 격리 기능이 아니다.
